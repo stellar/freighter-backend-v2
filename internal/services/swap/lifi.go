@@ -154,7 +154,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 	if err != nil {
 		return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
 	}
-	if call.Xoxno {
+	if call.Interface == lifiXoxnoInterface {
 		if addrString(call.Swap.ContractAddress) != s.cfg.SwapContract || call.Receiver != req.Account {
 			return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
 		}

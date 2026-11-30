@@ -14,10 +14,15 @@ import (
 
 var errNotLifiCall = errors.New("not a LI.FI swap call")
 
+const (
+	lifiSoroswapInterface xdr.ScSymbol = "soroswap_aggregator_v3"
+	lifiXoxnoInterface    xdr.ScSymbol = "xoxno"
+)
+
 // lifiCall is the decoded argument tree of LI.FI's swap invocation.
 type lifiCall struct {
 	Swap         xdr.InvokeContractArgs
-	Xoxno        bool
+	Interface    xdr.ScSymbol
 	Args         []xdr.ScVal
 	Fees         []xdr.ScVal
 	MinAmountOut *big.Int
@@ -41,8 +46,8 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	name, _ := interfaceVal.GetSym()
 	argsVal, _ := scField(params, "args")
 	args := scVec(argsVal)
-	soroswap := name == "soroswap_aggregator_v3" && len(args) == 7
-	xoxno := name == "xoxno" && len(args) == 3
+	soroswap := name == lifiSoroswapInterface && len(args) == 7
+	xoxno := name == lifiXoxnoInterface && len(args) == 3
 	if !soroswap && !xoxno {
 		return nil, errNotLifiCall
 	}
@@ -65,7 +70,7 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	if receiver == "" {
 		return nil, errNotLifiCall
 	}
-	return &lifiCall{Swap: *ic, Xoxno: xoxno, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
+	return &lifiCall{Swap: *ic, Interface: name, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
 }
 
 var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
@@ -73,7 +78,7 @@ var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "So
 // lifiPaths shows XOXNO as the aggregator and expands Soroswap's distribution.
 // An unreadable Soroswap hop is counted and falls back to a direct Soroswap path.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) []types.SwapPath {
-	if call != nil && call.Xoxno {
+	if call != nil && call.Interface == lifiXoxnoInterface {
 		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "XOXNO", From: from.ID, To: to.ID}}}}
 	}
 	fallback := func(venue string) []types.SwapPath {

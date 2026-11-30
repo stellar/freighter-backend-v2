@@ -131,7 +131,7 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 			return checkFailed("fee bps")
 		}
 	}
-	if call.Xoxno {
+	if call.Interface == lifiXoxnoInterface {
 		if amount, ok := scI128(a[1]); !ok || amount.Cmp(want.Amount) != 0 {
 			return checkFailed("args amount in")
 		}
@@ -185,7 +185,7 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 	feeCap := new(big.Int).Mul(want.Amount, big.NewInt(lifiMaxFeeBps))
 	feeCap.Add(feeCap, big.NewInt(9999)).Quo(feeCap, big.NewInt(10000))
 	aggregator, swapFn := want.Aggregator, "swap_exact_in"
-	if call.Xoxno {
+	if call.Interface == lifiXoxnoInterface {
 		aggregator, swapFn = xoxnoAggregator, "execute_strategy"
 	}
 	fee, swapIn := new(big.Int), (*big.Int)(nil)
@@ -239,7 +239,7 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 // aggregatorAmount validates the net input and the account's nested authorizations.
 func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) (*big.Int, bool) {
 	amountIndex := 2
-	if call.Xoxno {
+	if call.Interface == lifiXoxnoInterface {
 		if len(fn.Args) != 3 {
 			return nil, false
 		}
@@ -269,7 +269,7 @@ func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContract
 				return nil, false
 			}
 			sawTransfer = true
-		case call.Xoxno && contract == want.ToContract && sub.FunctionName == "trust":
+		case call.Interface == lifiXoxnoInterface && contract == want.ToContract && sub.FunctionName == "trust":
 			if sawTrust || !want.ToClassic || len(sub.Args) != 1 || scAddr(sub.Args[0]) != want.Account {
 				return nil, false
 			}
