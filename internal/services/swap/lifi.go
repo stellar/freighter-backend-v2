@@ -153,6 +153,17 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 	if err != nil {
 		return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
 	}
+	if call.Interface == lifiXoxnoInterface {
+		if addrString(call.Swap.ContractAddress) != s.cfg.SwapContract || call.Receiver != req.Account {
+			return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
+		}
+		if err := checkLifiParams(call, lifiExpect{
+			Account: req.Account, FromContract: fromContract, ToContract: toContract,
+			FeeRecipient: s.cfg.FeeRecipient, Amount: raw,
+		}); err != nil {
+			return nil, fmt.Errorf("lifi: %v: %w", err, ErrLifiMissingTx)
+		}
+	}
 
 	toAmount, ok := new(big.Int).SetString(q.Estimate.ToAmount, 10)
 	if !ok {
