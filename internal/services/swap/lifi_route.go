@@ -14,15 +14,10 @@ import (
 
 var errNotLifiCall = errors.New("not a LI.FI swap call")
 
-const (
-	lifiSoroswapInterface = "soroswap_aggregator_v3"
-	lifiXoxnoInterface    = "xoxno"
-)
-
 // lifiCall is the decoded argument tree of LI.FI's swap invocation.
 type lifiCall struct {
 	Swap         xdr.InvokeContractArgs
-	Interface    xdr.ScSymbol
+	Xoxno        bool
 	Args         []xdr.ScVal
 	Fees         []xdr.ScVal
 	MinAmountOut *big.Int
@@ -46,18 +41,9 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	name, _ := interfaceVal.GetSym()
 	argsVal, _ := scField(params, "args")
 	args := scVec(argsVal)
-	switch name {
-	case lifiSoroswapInterface:
-		if len(args) != 7 {
-			return nil, errNotLifiCall
-		}
-	case lifiXoxnoInterface:
-		from, _ := scField(params, "token_in")
-		to, _ := scField(params, "token_out")
-		if len(args) != 3 || !validXoxnoStrategy(args[2], scAddr(from), scAddr(to)) {
-			return nil, errNotLifiCall
-		}
-	default:
+	soroswap := name == "soroswap_aggregator_v3" && len(args) == 7
+	xoxno := name == "xoxno" && len(args) == 3
+	if !soroswap && !xoxno {
 		return nil, errNotLifiCall
 	}
 	feesVal, ok := scField(params, "fees")
@@ -79,7 +65,7 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	if receiver == "" {
 		return nil, errNotLifiCall
 	}
-	return &lifiCall{Swap: *ic, Interface: name, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
+	return &lifiCall{Swap: *ic, Xoxno: xoxno, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
 }
 
 var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
@@ -87,12 +73,12 @@ var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "So
 // lifiPaths shows XOXNO as the aggregator and expands Soroswap's distribution.
 // An unreadable Soroswap hop is counted and falls back to a direct Soroswap path.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) []types.SwapPath {
-	if call != nil && call.Interface == lifiXoxnoInterface {
-		return directLifiPath("XOXNO", from, to)
+	if call != nil && call.Xoxno {
+		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "XOXNO", From: from.ID, To: to.ID}}}}
 	}
 	fallback := func(venue string) []types.SwapPath {
 		metrics.RecordSwapUnknownHop(m, venue)
-		return directLifiPath("Soroswap", from, to)
+		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: from.ID, To: to.ID}}}}
 	}
 	if call == nil || len(call.Args) != 7 {
 		return fallback("")
@@ -147,10 +133,6 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 		paths[i].Share = shareString(amounts[i], total)
 	}
 	return paths
-}
-
-func directLifiPath(venue string, from, to Asset) []types.SwapPath {
-	return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: venue, From: from.ID, To: to.ID}}}}
 }
 
 // readHop reads one venue hop; From/To are contract IDs.

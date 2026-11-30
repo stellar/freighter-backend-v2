@@ -54,6 +54,7 @@ const (
 	LifiFeeRecipient   = "GAZYY5SJZNAVWZWVKJ2E74W2WKZP5BACLVV6FVHC5NZWXPKTQEDOYUR4"
 	LifiPartnerID      = "104aaf592"
 	SoroswapAggregator = "CARVQXFP4JF5ELLXUMQ6DALR346YVGBMQOHB4ENA7SSVXAYABXLBDDC4"
+	xoxnoAggregator    = "CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR"
 )
 
 // MaxTimeoutSeconds bounds a built swap's validity.
@@ -153,7 +154,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 	if err != nil {
 		return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
 	}
-	if call.Interface == lifiXoxnoInterface {
+	if call.Xoxno {
 		if addrString(call.Swap.ContractAddress) != s.cfg.SwapContract || call.Receiver != req.Account {
 			return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
 		}

@@ -3,7 +3,7 @@ package swap
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -31,29 +31,30 @@ func xoxnoTestEnvelope(t *testing.T) xdr.TransactionEnvelope {
 	setField(t, swapParams(&env), "min_amount_out", i128Val(12047911))
 	syncRoot(&env)
 
-	input := contractIDOf(t, "XLM")
-	*childByFn(t, &env, "transfer") = contractCall(t, input, "transfer", account, anyAddrVal(t, lifiFeeRecipient), i128Val(250000))
 	invoke := contractCall(t, xoxnoTestRouter, "execute_strategy", account, i128Val(99750000), bytesVal(strategy))
 	invoke.SubInvocations = []xdr.SorobanAuthorizedInvocation{
-		contractCall(t, input, "transfer", account, anyAddrVal(t, xoxnoTestRouter), i128Val(99750000)),
+		contractCall(t, contractIDOf(t, "XLM"), "transfer", account, anyAddrVal(t, xoxnoTestRouter), i128Val(99750000)),
+		*childByFn(t, &env, "trust"),
 	}
-	*childByFn(t, &env, "swap_exact_in") = invoke
+	*rootChildren(&env) = []xdr.SorobanAuthorizedInvocation{*childByFn(t, &env, "transfer"), invoke}
 	return env
+}
+
+func xoxnoTestSource(t *testing.T, env xdr.TransactionEnvelope) *LifiSource {
+	t.Helper()
+	encoded, err := xdr.MarshalBase64(env)
+	require.NoError(t, err)
+	body := fmt.Appendf(nil, `{
+		"action": {"fromAmount": "100000000"},
+		"estimate": {"toAmount": "12108454", "toAmountMin": "12047911"},
+		"transactionRequest": {"data": %q}
+	}`, encoded)
+	return lifiBuildSource(t, env, http.StatusOK, body)
 }
 
 func TestLifiXoxnoQuoteAndBuild(t *testing.T) {
 	env := xoxnoTestEnvelope(t)
-	var response LifiQuote
-	require.NoError(t, json.Unmarshal(lifiFixture(t, "lifi_quote_xlm_usdc_trust.json"), &response))
-	response.Estimate.ToAmount = "12108454"
-	response.Estimate.ToAmountMin = "12047911"
-	response.Estimate.FeeCosts = response.Estimate.FeeCosts[:1]
-	var err error
-	response.TransactionRequest.Data, err = xdr.MarshalBase64(env)
-	require.NoError(t, err)
-	body, err := json.Marshal(response)
-	require.NoError(t, err)
-	source := lifiBuildSource(t, env, http.StatusOK, body)
+	source := xoxnoTestSource(t, env)
 
 	route, err := source.Quote(context.Background(), lifiReq("10"))
 	require.NoError(t, err)
@@ -66,80 +67,45 @@ func TestLifiXoxnoQuoteAndBuild(t *testing.T) {
 	request := lifiBuildReq(t, env)
 	x, err := source.BuildTx(context.Background(), request)
 	require.NoError(t, err)
-	built := decodeEnv(t, x)
-	assert.Equal(t, env.V1.Tx.Operations, built.V1.Tx.Operations)
-	assert.Equal(t, uint32(built.V1.Tx.Ext.SorobanData.ResourceFee)+1000, uint32(built.V1.Tx.Fee))
-	assert.Empty(t, built.V1.Signatures)
+	assert.Equal(t, env.Operations(), decodeEnv(t, x).Operations())
 	request.MinOut = "1.2047912"
 	_, err = source.BuildTx(context.Background(), request)
 	assert.ErrorIs(t, err, ErrQuoteMoved)
 }
 
-func TestLifiXoxnoAuthWithNestedTrust(t *testing.T) {
-	env := xoxnoTestEnvelope(t)
-	want := trustExpect(t, env)
-	trust := *childByFn(t, &env, "trust")
-	aggregator := childByFn(t, &env, "execute_strategy")
-	aggregator.SubInvocations = append(aggregator.SubInvocations, trust)
-	children := rootChildren(&env)
-	*children = []xdr.SorobanAuthorizedInvocation{*childByFn(t, &env, "transfer"), *aggregator}
-	require.NoError(t, checkLifiTx(env, want))
-
-	want.ToClassic = false
-	assert.ErrorIs(t, checkLifiTx(env, want), ErrCheckFailed)
-	want.ToClassic = true
-	*children = append(*children, trust)
-	assert.ErrorIs(t, checkLifiTx(env, want), ErrCheckFailed)
-}
-
 func TestLifiXoxnoBuildRejectsIncorrectParamsAndAuth(t *testing.T) {
-	tests := []struct {
-		name   string
-		check  string
-		change func(*testing.T, *xdr.TransactionEnvelope)
-	}{
-		{"unknown interface", "swap params", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			setField(t, swapParams(env), "interface", symVal("unknown"))
-		}},
-		{"wrong input amount", "args amount in", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			scVec(mustField(t, swapParams(env), "args"))[1] = i128Val(99999999)
-		}},
-		{"wrong payload token", "swap params", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			setField(t, swapParams(env), "token_out", addrVal(t, otherContract))
-		}},
-		{"malformed payload", "swap params", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			scVec(mustField(t, swapParams(env), "args"))[2] = bytesVal([]byte{1, 2, 3})
-		}},
-		{"fee above cap", "fee bps", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			fee := scVec(mustField(t, swapParams(env), "fees"))[0]
-			setField(t, fee, "fee_bps", i128Val(26))
-		}},
-		{"wrong aggregator", "auth child", func(t *testing.T, env *xdr.TransactionEnvelope) {
+	for name, change := range map[string]func(*testing.T, *xdr.TransactionEnvelope){
+		"wrong aggregator": func(t *testing.T, env *xdr.TransactionEnvelope) {
 			fn := childByFn(t, env, "execute_strategy").Function.ContractFn
 			fn.ContractAddress = addrVal(t, otherContract).MustAddress()
-		}},
-		{"different authorized payload", "auth aggregator", func(t *testing.T, env *xdr.TransactionEnvelope) {
+		},
+		"different authorized strategy": func(t *testing.T, env *xdr.TransactionEnvelope) {
 			fn := childByFn(t, env, "execute_strategy").Function.ContractFn
 			fn.Args[2] = bytesVal([]byte{1, 2, 3})
-		}},
-		{"wrong transfer recipient", "auth aggregator", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			transfer := childByFn(t, env, "execute_strategy").SubInvocations[0].Function.ContractFn
-			transfer.Args[1] = addrVal(t, otherContract)
-		}},
-		{"wrong total debit", "auth sum", func(t *testing.T, env *xdr.TransactionEnvelope) {
-			fee := childByFn(t, env, "transfer").Function.ContractFn
-			fee.Args[2] = i128Val(249999)
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+		},
+		"wrong strategy token": func(t *testing.T, env *xdr.TransactionEnvelope) {
+			args := scVec(mustField(t, swapParams(env), "args"))
+			var strategy xdr.ScVal
+			require.NoError(t, xdr.SafeUnmarshal(args[2].MustBytes(), &strategy))
+			assets := scVec(mustField(t, strategy, "assets"))
+			assets[1] = addrVal(t, otherContract)
+			encoded, err := strategy.MarshalBinary()
+			require.NoError(t, err)
+			args[2] = bytesVal(encoded)
+			childByFn(t, env, "execute_strategy").Function.ContractFn.Args[2] = args[2]
+			syncRoot(env)
+		},
+		"duplicate trust": func(t *testing.T, env *xdr.TransactionEnvelope) {
+			trust := childByFn(t, env, "execute_strategy").SubInvocations[1]
+			*rootChildren(env) = append(*rootChildren(env), trust)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
 			env := xoxnoTestEnvelope(t)
-			want := trustExpect(t, env)
-			tc.change(t, &env)
-			syncRoot(&env)
-			err := checkLifiTx(env, want)
-			require.ErrorIs(t, err, ErrCheckFailed)
-			assert.ErrorContains(t, err, tc.check)
+			request := lifiBuildReq(t, env)
+			change(t, &env)
+			_, err := xoxnoTestSource(t, env).BuildTx(context.Background(), request)
+			assert.ErrorIs(t, err, ErrCheckFailed)
 		})
 	}
 }

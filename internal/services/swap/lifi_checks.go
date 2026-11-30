@@ -1,6 +1,7 @@
 package swap
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 
@@ -116,21 +117,6 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 	if scAddr(a[0]) != want.Account {
 		return checkFailed("args account")
 	}
-	if call.Interface == lifiXoxnoInterface {
-		if amount, ok := scI128(a[1]); !ok || amount.Cmp(want.Amount) != 0 {
-			return checkFailed("args amount in")
-		}
-	} else {
-		if scAddr(a[1]) != want.FromContract {
-			return checkFailed("args token in")
-		}
-		if scAddr(a[3]) != want.ToContract {
-			return checkFailed("args token out")
-		}
-		if argMin, ok := scI128(a[4]); !ok || argMin.Cmp(call.MinAmountOut) != 0 {
-			return checkFailed("args min out")
-		}
-	}
 	// The cap is on the total: the auth tree bounds only the input-leg fee,
 	// and the contract may take these on the output.
 	totalBps := new(big.Int)
@@ -145,8 +131,23 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 			return checkFailed("fee bps")
 		}
 	}
-	if call.Interface == lifiXoxnoInterface {
+	if call.Xoxno {
+		if amount, ok := scI128(a[1]); !ok || amount.Cmp(want.Amount) != 0 {
+			return checkFailed("args amount in")
+		}
+		if !validXoxnoStrategy(a[2], want.FromContract, want.ToContract) {
+			return checkFailed("xoxno strategy")
+		}
 		return nil
+	}
+	if scAddr(a[1]) != want.FromContract {
+		return checkFailed("args token in")
+	}
+	if scAddr(a[3]) != want.ToContract {
+		return checkFailed("args token out")
+	}
+	if argMin, ok := scI128(a[4]); !ok || argMin.Cmp(call.MinAmountOut) != 0 {
+		return checkFailed("args min out")
 	}
 	partnerBps, _ := scField(a[6], "bps")
 	if bps, ok := scU32(partnerBps); !ok || bps > lifiMaxFeeBps {
@@ -184,7 +185,7 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 	feeCap := new(big.Int).Mul(want.Amount, big.NewInt(lifiMaxFeeBps))
 	feeCap.Add(feeCap, big.NewInt(9999)).Quo(feeCap, big.NewInt(10000))
 	aggregator, swapFn := want.Aggregator, "swap_exact_in"
-	if call.Interface == lifiXoxnoInterface {
+	if call.Xoxno {
 		aggregator, swapFn = xoxnoAggregator, "execute_strategy"
 	}
 	fee, swapIn := new(big.Int), (*big.Int)(nil)
@@ -214,22 +215,14 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 			}
 			sawTrust = true
 		case contract == aggregator && name == swapFn:
-			if swapIn != nil {
+			amount, nestedTrust := aggregatorAmount(child, fn, call, want)
+			if swapIn != nil || amount == nil {
 				return checkFailed("auth aggregator")
 			}
-			if call.Interface == lifiXoxnoInterface {
-				var nestedTrust bool
-				swapIn, nestedTrust = xoxnoAmount(child, fn, call, want)
-				if nestedTrust && sawTrust {
-					return checkFailed("auth trust")
-				}
-				sawTrust = sawTrust || nestedTrust
-			} else {
-				swapIn = soroswapAmount(child, fn, want)
+			if nestedTrust && sawTrust {
+				return checkFailed("auth trust")
 			}
-			if swapIn == nil {
-				return checkFailed("auth aggregator")
-			}
+			swapIn, sawTrust = amount, sawTrust || nestedTrust
 		default:
 			return checkFailed("auth child")
 		}
@@ -243,28 +236,52 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 	return nil
 }
 
-// soroswapAmount validates Aggregator.swap_exact_in(Account, From, y, To, …)
-// whose only child is From.transfer(Account, Aggregator, y), and returns y.
-func soroswapAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, want lifiExpect) *big.Int {
-	if len(fn.Args) < 4 || scAddr(fn.Args[0]) != want.Account || scAddr(fn.Args[1]) != want.FromContract ||
-		scAddr(fn.Args[3]) != want.ToContract || len(inv.SubInvocations) != 1 {
-		return nil
+// aggregatorAmount validates the net input and the account's nested authorizations.
+func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) (*big.Int, bool) {
+	amountIndex := 2
+	if call.Xoxno {
+		if len(fn.Args) != 3 {
+			return nil, false
+		}
+		payload, ok := fn.Args[2].GetBytes()
+		outer, _ := call.Args[2].GetBytes()
+		if !ok || !bytes.Equal(payload, outer) {
+			return nil, false
+		}
+		amountIndex = 1
+	} else if len(fn.Args) < 4 || scAddr(fn.Args[1]) != want.FromContract || scAddr(fn.Args[3]) != want.ToContract {
+		return nil, false
 	}
-	y, ok := scI128(fn.Args[2])
-	if !ok || y.Sign() <= 0 {
-		return nil
+	amount, ok := scI128(fn.Args[amountIndex])
+	if !ok || amount.Sign() <= 0 || scAddr(fn.Args[0]) != want.Account {
+		return nil, false
 	}
-	sub := inv.SubInvocations[0]
-	subFn, ok := contractFn(sub)
-	if !ok || addrString(subFn.ContractAddress) != want.FromContract || subFn.FunctionName != "transfer" ||
-		len(sub.SubInvocations) != 0 {
-		return nil
+	var sawTransfer, sawTrust bool
+	for _, child := range inv.SubInvocations {
+		sub, ok := contractFn(child)
+		if !ok || len(child.SubInvocations) != 0 {
+			return nil, false
+		}
+		switch contract := addrString(sub.ContractAddress); {
+		case contract == want.FromContract && sub.FunctionName == "transfer":
+			moved, ok := transferAmount(sub, want.Account, addrString(fn.ContractAddress))
+			if !ok || sawTransfer || moved.Cmp(amount) != 0 {
+				return nil, false
+			}
+			sawTransfer = true
+		case call.Xoxno && contract == want.ToContract && sub.FunctionName == "trust":
+			if sawTrust || !want.ToClassic || len(sub.Args) != 1 || scAddr(sub.Args[0]) != want.Account {
+				return nil, false
+			}
+			sawTrust = true
+		default:
+			return nil, false
+		}
 	}
-	moved, ok := transferAmount(subFn, want.Account, want.Aggregator)
-	if !ok || moved.Cmp(y) != 0 {
-		return nil
+	if !sawTransfer {
+		return nil, false
 	}
-	return y
+	return amount, sawTrust
 }
 
 func contractFn(inv xdr.SorobanAuthorizedInvocation) (xdr.InvokeContractArgs, bool) {
@@ -281,4 +298,33 @@ func transferAmount(fn xdr.InvokeContractArgs, from, to string) (*big.Int, bool)
 		return nil, false
 	}
 	return scI128(fn.Args[2])
+}
+
+// LI.FI enforces the reviewed minimum. XOXNO validates and executes its own
+// instruction stream. Read only the strategy header and the referenced fields.
+func validXoxnoStrategy(value xdr.ScVal, from, to string) bool {
+	payload, ok := value.GetBytes()
+	var strategy xdr.ScVal
+	if !ok || from == "" || to == "" || from == to || xdr.SafeUnmarshal(payload, &strategy) != nil {
+		return false
+	}
+	opsVal, _ := scField(strategy, "ops")
+	ops, _ := opsVal.GetBytes()
+	const headerLen = 10
+	if len(ops) < headerLen || (ops[0] != 1 && ops[0] != 2) {
+		return false
+	}
+	count, weights := int(ops[8]), int(ops[9])
+	if count == 0 || count > 48 || weights > 32 || len(ops) != headerLen+5*count+3*weights {
+		return false
+	}
+	assetsVal, _ := scField(strategy, "assets")
+	amountsVal, _ := scField(strategy, "amounts")
+	assets, amounts := scVec(assetsVal), scVec(amountsVal)
+	input, output, minimum := int(ops[1]), int(ops[2]), int(ops[3])
+	if input >= len(assets) || output >= len(assets) || minimum >= len(amounts) {
+		return false
+	}
+	minOut, ok := scI128(amounts[minimum])
+	return ok && minOut.Sign() > 0 && scAddr(assets[input]) == from && scAddr(assets[output]) == to
 }
