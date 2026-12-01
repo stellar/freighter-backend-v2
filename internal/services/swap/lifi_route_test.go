@@ -52,7 +52,8 @@ func fixturePaths(t *testing.T, name, to string, m *metrics.Swap) ([]types.SwapP
 	call, err := decodeLifiCall(env)
 	require.NoError(t, err)
 	rc := xlmTo(t, to)
-	return lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m), rc
+	paths, _ := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	return paths, rc
 }
 
 func shareSum(t *testing.T, paths []types.SwapPath) *big.Rat {
@@ -142,7 +143,7 @@ func TestLifiRouteSplitFixture(t *testing.T) {
 	require.NoError(t, err)
 	rc := xlmTo(t, "USDC:"+usdcIssuer)
 	toContract := scAddr(call.Args[3])
-	paths := lifiPaths(call, rc.from, Asset{ID: toContract, Contract: toContract}, rc.fromContract, toContract, nil)
+	paths, _ := lifiPaths(call, rc.from, Asset{ID: toContract, Contract: toContract}, rc.fromContract, toContract, nil)
 
 	require.GreaterOrEqual(t, len(paths), 2)
 	assertNearOne(t, shareSum(t, paths))
@@ -196,7 +197,7 @@ func TestLifiRouteAquaMultiStep(t *testing.T) {
 		"token_in", addrVal(t, rc.fromContract),
 	))
 	call := &lifiCall{Args: distArgs(mapVal("amount_in", i128Val(5), "hops", vecVal(hop)))}
-	paths := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, nil)
+	paths, _ := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, nil)
 	require.Len(t, paths, 1)
 	assert.Equal(t, []types.SwapHop{
 		{Venue: "Aquarius", From: "XLM", To: mid, Pool: "ab000000…"},
@@ -222,7 +223,7 @@ func TestLifiRouteUnknownVenueFallsBack(t *testing.T) {
 
 	m := metrics.NewSwap(prometheus.NewRegistry())
 	rc := xlmTo(t, "USDC:"+usdcIssuer)
-	paths := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	paths, _ := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
 	assert.Equal(t, []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: "XLM", To: rc.to.ID}}}}, paths)
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
 }
@@ -248,7 +249,7 @@ func TestLifiRouteMalformedShapesNeverPanic(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			var paths []types.SwapPath
-			require.NotPanics(t, func() { paths = lifiPaths(c, rc.from, rc.to, rc.fromContract, rc.toContract, nil) })
+			require.NotPanics(t, func() { paths, _ = lifiPaths(c, rc.from, rc.to, rc.fromContract, rc.toContract, nil) })
 			assert.Equal(t, fallback, paths)
 		})
 	}

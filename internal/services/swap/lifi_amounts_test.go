@@ -3,6 +3,7 @@ package swap
 import (
 	"context"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -138,9 +139,20 @@ func TestLifiHopAmountsWithheld(t *testing.T) {
 			},
 			labelUSDC: true, result: "mismatch",
 		},
-		"split differs from the transaction": {
+		"input differs from the transaction": {
 			body: func(t *testing.T) []byte {
 				return editHops(t, func(h []any) []any { h[0].(map[string]any)["fromAmount"] = "1"; return h })
+			},
+			labelUSDC: true, result: "mismatch",
+		},
+		// Same shares, so only an exact input comparison can catch it.
+		"inputs scaled from the transaction": {
+			body: func(t *testing.T) []byte {
+				return editHops(t, func(h []any) []any {
+					h[0].(map[string]any)["fromAmount"] = "6309867820"
+					h[1].(map[string]any)["fromAmount"] = "18929603462"
+					return h
+				})
 			},
 			labelUSDC: true, result: "mismatch",
 		},
@@ -176,9 +188,13 @@ func TestLifiHopAmountsNotOnFallbackPath(t *testing.T) {
 	var q LifiQuote
 	require.NoError(t, json.Unmarshal([]byte(`{"includedSteps":[{"estimate":{"hops":[{"venue":"Soroswap","path":0,
 		"fromToken":{"address":"XLM"},"toToken":{"address":"EURC"},"fromAmount":"10","toAmount":"9"}]}}]}`), &q))
-	raw, result := lifiHopAmounts(&q, fallback, func(c string) string { return c })
-	assert.Nil(t, raw)
-	assert.Equal(t, "mismatch", result)
+	// lifiPaths returns no amounts with the fallback; the pool check also
+	// withholds on its own.
+	for _, amounts := range [][]*big.Int{nil, {big.NewInt(10)}} {
+		raw, result := lifiHopAmounts(&q, fallback, amounts, func(c string) string { return c })
+		assert.Nil(t, raw)
+		assert.Equal(t, "mismatch", result)
+	}
 }
 
 func TestLifiHopAmountsNotCountedForRefusedRoute(t *testing.T) {
@@ -207,7 +223,7 @@ func TestLifiHopAmountsEmptyPathIsMismatch(t *testing.T) {
 	var q LifiQuote
 	require.NoError(t, json.Unmarshal([]byte(`{"includedSteps":[{"estimate":{"hops":[{"venue":"Soroswap","path":0,
 		"fromToken":{"address":"XLM"},"toToken":{"address":"EURC"},"fromAmount":"10","toAmount":"9"}]}}]}`), &q))
-	raw, result := lifiHopAmounts(&q, paths, func(c string) string { return c })
+	raw, result := lifiHopAmounts(&q, paths, []*big.Int{big.NewInt(10), big.NewInt(0)}, func(c string) string { return c })
 	assert.Nil(t, raw)
 	assert.Equal(t, "mismatch", result)
 }

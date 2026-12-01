@@ -28,12 +28,12 @@ type LifiHop struct {
 var lifiHopVenues = map[string]string{"Aquarius": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
 
 // lifiHopAmounts returns each hop's raw output amount, aligned with paths, or
-// nil and the reason. Paths come from the signed transaction, so an estimate
-// is used only when its hops match them hop for hop and its split matches
-// their shares; otherwise the route is shown without amounts rather than with
-// numbers for a route not being signed.
-// Call it before labelSACHops: it compares contract IDs.
-func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, label func(string) string) ([][]*big.Int, string) {
+// nil and the reason. Paths and amounts (each path's amount_in) come from the
+// signed transaction, so an estimate is used only when its hops match them hop
+// for hop and each path's first-hop input equals amount_in; otherwise the
+// route is shown without amounts rather than with numbers for a route not
+// being signed. Call it before labelSACHops: it compares contract IDs.
+func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, label func(string) string) ([][]*big.Int, string) {
 	var steps []struct {
 		Estimate struct {
 			Hops []LifiHop `json:"hops"`
@@ -49,8 +49,11 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, label func(string) str
 	if len(hops) == 0 {
 		return nil, "missing"
 	}
+	if len(amounts) != len(paths) {
+		return nil, "mismatch"
+	}
 	out := make([][]*big.Int, len(paths))
-	firstIn := make([]*big.Int, len(paths))
+	seen := make([]bool, len(paths))
 	for _, h := range hops {
 		if h.Path < 0 || h.Path >= len(paths) {
 			return nil, "mismatch"
@@ -71,22 +74,15 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, label func(string) str
 		}
 		if j == 0 {
 			in, ok := new(big.Int).SetString(h.FromAmount, 10)
-			if !ok || in.Sign() <= 0 {
+			if !ok || in.Cmp(amounts[h.Path]) != 0 {
 				return nil, "mismatch"
 			}
-			firstIn[h.Path] = in
+			seen[h.Path] = true
 		}
 		out[h.Path] = append(out[h.Path], amt)
 	}
-	total := new(big.Int)
 	for i := range paths {
-		if len(out[i]) != len(paths[i].Hops) || firstIn[i] == nil {
-			return nil, "mismatch"
-		}
-		total.Add(total, firstIn[i])
-	}
-	for i := range paths {
-		if shareString(firstIn[i], total) != paths[i].Share {
+		if len(out[i]) != len(paths[i].Hops) || !seen[i] {
 			return nil, "mismatch"
 		}
 	}

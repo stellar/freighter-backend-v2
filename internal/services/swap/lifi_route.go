@@ -69,10 +69,10 @@ var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "So
 // lifiPaths turns the call's distribution into display paths. Any entry it
 // cannot read collapses the whole result to one direct Soroswap path, so the
 // route is still shown; the unreadable venue is counted.
-func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) []types.SwapPath {
-	fallback := func(venue string) []types.SwapPath {
+func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
+	fallback := func(venue string) ([]types.SwapPath, []*big.Int) {
 		metrics.RecordSwapUnknownHop(m, venue)
-		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: from.ID, To: to.ID}}}}
+		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: from.ID, To: to.ID}}}}, nil
 	}
 	if call == nil || len(call.Args) != 7 {
 		return fallback("")
@@ -118,7 +118,7 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 	for i := range paths {
 		paths[i].Share = shareString(amounts[i], total)
 	}
-	return paths
+	return paths, amounts
 }
 
 // endpointLabel maps the sold and bought contracts to the IDs the client asked

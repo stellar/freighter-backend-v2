@@ -84,7 +84,7 @@ func TestLifiLabelsMiddleSACInSplitFixture(t *testing.T) {
 	rc := xlmTo(t, "USDC:"+usdcIssuer)
 	toContract := scAddr(call.Args[3])
 	to := Asset{ID: toContract, Contract: toContract}
-	paths := lifiPaths(call, rc.from, to, rc.fromContract, toContract, nil)
+	paths, _ := lifiPaths(call, rc.from, to, rc.fromContract, toContract, nil)
 	require.Contains(t, hopTokens(paths), usdcContract, "the fixture routes through USDC")
 
 	rpc := &fakeDecimalsRPC{ledger: instanceEntries(t, map[string]string{usdcContract: "USDC:" + usdcIssuer})}
