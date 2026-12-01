@@ -12,7 +12,6 @@ import (
 // LifiHop is one entry of a step's estimate.hops: a quote-time estimate, not
 // part of the transaction.
 type LifiHop struct {
-	Venue     string `json:"venue"`
 	Pool      string `json:"pool"`
 	Path      int    `json:"path"`
 	FromToken struct {
@@ -25,14 +24,14 @@ type LifiHop struct {
 	ToAmount   string `json:"toAmount"`
 }
 
-var lifiHopVenues = map[string]string{"Aquarius": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
-
 // lifiHopAmounts returns each hop's raw output amount, aligned with paths, or
 // nil and the reason. Paths and amounts (each path's amount_in) come from the
 // signed transaction, so an estimate is used only when its hops match them hop
-// for hop and each path's first-hop input equals amount_in; otherwise the
-// route is shown without amounts rather than with numbers for a route not
-// being signed. Call it before labelSACHops: it compares contract IDs.
+// for hop (position, tokens, pool) and each path's first-hop input equals
+// amount_in; otherwise the route is shown without amounts rather than with
+// numbers for a route not being signed. The estimate's venue names are not
+// read: the transaction decides the venues, and a new LI.FI source must not
+// withhold amounts. Call it before labelSACHops: it compares contract IDs.
 func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, label func(string) string) ([][]*big.Int, string) {
 	var steps []struct {
 		Estimate struct {
@@ -68,7 +67,7 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, la
 		// Aquarius pools are only a hash prefix in the transaction, so only
 		// contract-ID pools can be compared, and only when the estimate names one.
 		poolDiffers := strkey.IsValidContractAddress(want.Pool) && h.Pool != "" && h.Pool != want.Pool
-		if want.Pool == "" || poolDiffers || lifiHopVenues[h.Venue] != want.Venue || label(h.FromToken.Address) != want.From ||
+		if want.Pool == "" || poolDiffers || label(h.FromToken.Address) != want.From ||
 			label(h.ToToken.Address) != want.To || !ok || amt.Sign() <= 0 {
 			return nil, "mismatch"
 		}

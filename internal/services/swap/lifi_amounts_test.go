@@ -81,6 +81,20 @@ func TestLifiHopAmountsAttached(t *testing.T) {
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("attached")))
 }
 
+// The estimate's venue names are not read: the route's venues come from the
+// transaction, and a hop is matched by position, tokens, pool and input.
+func TestLifiHopAmountsIgnoreEstimateVenue(t *testing.T) {
+	body := editHops(t, func(h []any) []any {
+		for _, hop := range h {
+			hop.(map[string]any)["venue"] = "Aquarius AMM v2"
+		}
+		return h
+	})
+	rt, m := hopsQuote(t, body, true)
+	assert.Equal(t, [][]string{{"39.7618746"}, {"130.1363633", "118.9939446"}}, hopAmounts(rt.Paths))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("attached")))
+}
+
 func TestLifiHopAmountsWithheld(t *testing.T) {
 	cases := map[string]struct {
 		body      func(t *testing.T) []byte
@@ -90,12 +104,6 @@ func TestLifiHopAmountsWithheld(t *testing.T) {
 		"no estimate.hops": {
 			body:      func(t *testing.T) []byte { return editHops(t, func([]any) []any { return nil }) },
 			labelUSDC: true, result: "missing",
-		},
-		"venue differs from the transaction": {
-			body: func(t *testing.T) []byte {
-				return editHops(t, func(h []any) []any { h[2].(map[string]any)["venue"] = "Comet"; return h })
-			},
-			labelUSDC: true, result: "mismatch",
 		},
 		"token differs from the transaction": {
 			body: func(t *testing.T) []byte {
