@@ -32,9 +32,9 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		opIndex := int32(0)
 		var gotXDR, gotAccount, gotNetwork string
 		mockSvc := &utils.MockWalletBackendService{
-			SimulateStateChangesFunc: func(_ context.Context, transactionXDR, accountAddress, network string) (*types.SimulatedStateChanges, error) {
+			PreviewTransactionFunc: func(_ context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error) {
 				gotXDR, gotAccount, gotNetwork = transactionXDR, accountAddress, network
-				return &types.SimulatedStateChanges{
+				return &types.TransactionPreview{
 					LatestLedger: 123,
 					StateChanges: []types.SimulatedStateChange{
 						&types.SimulatedBalanceChange{
@@ -70,9 +70,9 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		}
 		var gotAccount string
 		mockSvc := &utils.MockWalletBackendService{
-			SimulateStateChangesFunc: func(_ context.Context, _, accountAddress, _ string) (*types.SimulatedStateChanges, error) {
+			PreviewTransactionFunc: func(_ context.Context, _, accountAddress, _ string) (*types.TransactionPreview, error) {
 				gotAccount = accountAddress
-				return &types.SimulatedStateChanges{StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}}, nil
+				return &types.TransactionPreview{StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}}, nil
 			},
 		}
 		body := `{"transaction_xdr":"AAAA","account_address":"` + muxed.Address() + `"}`
@@ -86,15 +86,80 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		const contract = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA"
 		var gotAccount string
 		mockSvc := &utils.MockWalletBackendService{
-			SimulateStateChangesFunc: func(_ context.Context, _, accountAddress, _ string) (*types.SimulatedStateChanges, error) {
+			PreviewTransactionFunc: func(_ context.Context, _, accountAddress, _ string) (*types.TransactionPreview, error) {
 				gotAccount = accountAddress
-				return &types.SimulatedStateChanges{StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}}, nil
+				return &types.TransactionPreview{StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}}, nil
 			},
 		}
 		body := `{"transaction_xdr":"AAAA","account_address":"` + contract + `"}`
 		err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(httptest.NewRecorder(), simulateRequest("/x?network=PUBLIC", body))
 		require.NoError(t, err)
 		assert.Equal(t, contract, gotAccount)
+	})
+
+	t.Run("auth_entry_xdr goes to the auth entry preview", func(t *testing.T) {
+		t.Parallel()
+		var gotEntry, gotAccount, gotNetwork string
+		mockSvc := &utils.MockWalletBackendService{
+			PreviewTransactionFunc: func(context.Context, string, string, string) (*types.TransactionPreview, error) {
+				t.Error("the transaction preview must not be called")
+				return nil, nil
+			},
+			PreviewAuthEntryFunc: func(_ context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error) {
+				gotEntry, gotAccount, gotNetwork = authEntryXDR, accountAddress, network
+				expiration := uint32(700)
+				return &types.AuthEntryPreview{
+					TransactionPreview: types.TransactionPreview{LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}},
+					CallsNotPreviewed: []types.CallNotPreviewed{
+						{ContractID: "CTOKEN", Function: "approve", Path: []int{0, 1}, Effect: &types.CallEffect{
+							Type: types.CallEffectApprove, TokenID: "CTOKEN", From: "GFROM", Spender: "CSPENDER", Amount: "5", ExpirationLedger: &expiration,
+						}},
+						{ContractID: "CPOOL", Function: "claim", Path: []int{}},
+					},
+				}, nil
+			},
+		}
+		rr := httptest.NewRecorder()
+		err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(rr, simulateRequest("/x?network=TESTNET", `{"auth_entry_xdr":"BBBB","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rr.Code)
+		assert.Equal(t, "BBBB", gotEntry)
+		assert.Equal(t, "GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF", gotAccount)
+		assert.Equal(t, types.TESTNET, gotNetwork)
+		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_not_previewed": [
+			{"contract_id": "CTOKEN", "function": "approve", "path": [0, 1], "effect": {
+				"type": "APPROVE", "token_id": "CTOKEN", "from": "GFROM", "spender": "CSPENDER", "amount": "5", "expiration_ledger": 700
+			}},
+			{"contract_id": "CPOOL", "function": "claim", "path": []}
+		]}}`, rr.Body.String())
+	})
+
+	t.Run("an auth entry the preview covers has an empty calls_not_previewed", func(t *testing.T) {
+		t.Parallel()
+		mockSvc := &utils.MockWalletBackendService{
+			PreviewAuthEntryResult: &types.AuthEntryPreview{
+				TransactionPreview: types.TransactionPreview{LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}},
+				CallsNotPreviewed:  []types.CallNotPreviewed{},
+			},
+		}
+		rr := httptest.NewRecorder()
+		err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(rr, simulateRequest("/x?network=TESTNET", `{"auth_entry_xdr":"BBBB","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_not_previewed": []}}`, rr.Body.String())
+	})
+
+	t.Run("an unusable auth entry is a 400 with its code", func(t *testing.T) {
+		t.Parallel()
+		mockSvc := &utils.MockWalletBackendService{
+			PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.AuthEntryPreview, error) {
+				return nil, &types.SimulationRejectedError{Code: types.SimulationCodeInvalidAuthEntryXDR, Message: "cannot read"}
+			},
+		}
+		err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(httptest.NewRecorder(), simulateRequest("/x?network=PUBLIC", `{"auth_entry_xdr":"BBBB","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
+		var herr *httperror.HttpError
+		require.True(t, errors.As(err, &herr), "expected HttpError, got %v", err)
+		assert.Equal(t, http.StatusBadRequest, herr.StatusCode)
+		assert.Equal(t, types.SimulationCodeInvalidAuthEntryXDR, herr.Extras["code"])
 	})
 
 	badRequests := []struct {
@@ -105,6 +170,8 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		{"malformed JSON", "/x?network=PUBLIC", `{`},
 		{"missing transaction_xdr", "/x?network=PUBLIC", `{"account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`},
 		{"empty transaction_xdr", "/x?network=PUBLIC", `{"transaction_xdr":"","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`},
+		{"both transaction_xdr and auth_entry_xdr", "/x?network=PUBLIC", `{"transaction_xdr":"AAAA","auth_entry_xdr":"BBBB","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`},
+		{"auth_entry_xdr without account_address", "/x?network=PUBLIC", `{"auth_entry_xdr":"BBBB"}`},
 		{"missing account_address", "/x?network=PUBLIC", `{"transaction_xdr":"AAAA"}`},
 		{"invalid account_address", "/x?network=PUBLIC", `{"transaction_xdr":"AAAA","account_address":"GNOTANADDRESS"}`},
 	}
@@ -112,7 +179,11 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		t.Run(tc.name+" is a 400 without calling the service", func(t *testing.T) {
 			t.Parallel()
 			mockSvc := &utils.MockWalletBackendService{
-				SimulateStateChangesFunc: func(context.Context, string, string, string) (*types.SimulatedStateChanges, error) {
+				PreviewTransactionFunc: func(context.Context, string, string, string) (*types.TransactionPreview, error) {
+					t.Error("service must not be called")
+					return nil, nil
+				},
+				PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.AuthEntryPreview, error) {
 					t.Error("service must not be called")
 					return nil, nil
 				},
@@ -124,6 +195,14 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		})
 	}
 
+	t.Run("malformed JSON does not echo the decoder error", func(t *testing.T) {
+		t.Parallel()
+		err := NewSimulateStateChangesHandler(&utils.MockWalletBackendService{}).SimulateStateChanges(httptest.NewRecorder(), simulateRequest("/x?network=PUBLIC", `{`))
+		var herr *httperror.HttpError
+		require.True(t, errors.As(err, &herr), "expected HttpError, got %v", err)
+		assert.Equal(t, "invalid JSON", herr.Message)
+	})
+
 	rejections := []struct {
 		code   string
 		status int
@@ -131,12 +210,13 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		{types.SimulationCodeInvalidTransactionXDR, http.StatusBadRequest},
 		{types.SimulationCodeUnsupportedTransaction, http.StatusUnprocessableEntity},
 		{types.SimulationCodeSimulationFailed, http.StatusUnprocessableEntity},
+		{types.SimulationCodeAuthEntryInsufficient, http.StatusUnprocessableEntity},
 	}
 	for _, tc := range rejections {
 		t.Run(tc.code+" carries its code in extras", func(t *testing.T) {
 			t.Parallel()
 			mockSvc := &utils.MockWalletBackendService{
-				SimulateStateChangesError: &types.SimulationRejectedError{Code: tc.code, Message: "cannot preview"},
+				PreviewTransactionError: &types.SimulationRejectedError{Code: tc.code, Message: "cannot preview"},
 			}
 			err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(httptest.NewRecorder(), simulateRequest("/x?network=PUBLIC", `{"transaction_xdr":"AAAA","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
 			var herr *httperror.HttpError
@@ -159,7 +239,7 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 	for _, tc := range upstream {
 		t.Run(tc.name+" maps through translateServiceError", func(t *testing.T) {
 			t.Parallel()
-			mockSvc := &utils.MockWalletBackendService{SimulateStateChangesError: tc.err}
+			mockSvc := &utils.MockWalletBackendService{PreviewTransactionError: tc.err}
 			err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(httptest.NewRecorder(), simulateRequest("/x?network=PUBLIC", `{"transaction_xdr":"AAAA","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
 			var herr *httperror.HttpError
 			require.True(t, errors.As(err, &herr), "expected HttpError, got %v", err)

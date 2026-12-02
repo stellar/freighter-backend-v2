@@ -132,11 +132,17 @@ type MockWalletBackendService struct {
 	// GetAccountTransactionsFunc overrides Result/Error when set.
 	GetAccountTransactionsFunc func(ctx context.Context, address, network string, params types.AccountHistoryParams) (*types.PaginatedResponse[*types.AccountTransaction], error)
 
-	// SimulateStateChangesResult/Error are returned by SimulateStateChanges
-	// unless SimulateStateChangesFunc is set.
-	SimulateStateChangesResult *types.SimulatedStateChanges
-	SimulateStateChangesError  error
-	SimulateStateChangesFunc   func(ctx context.Context, transactionXDR, accountAddress, network string) (*types.SimulatedStateChanges, error)
+	// PreviewTransactionResult/Error are returned by PreviewTransaction
+	// unless PreviewTransactionFunc is set.
+	PreviewTransactionResult *types.TransactionPreview
+	PreviewTransactionError  error
+	PreviewTransactionFunc   func(ctx context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error)
+
+	// PreviewAuthEntryResult/Error are returned by PreviewAuthEntry unless
+	// PreviewAuthEntryFunc is set.
+	PreviewAuthEntryResult *types.AuthEntryPreview
+	PreviewAuthEntryError  error
+	PreviewAuthEntryFunc   func(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error)
 }
 
 func (m *MockWalletBackendService) Name() string {
@@ -170,15 +176,26 @@ func (m *MockWalletBackendService) GetAccountTransactions(ctx context.Context, a
 	return m.GetAccountTransactionsResult, nil
 }
 
-// SimulateStateChanges returns a stubbed simulation result.
-func (m *MockWalletBackendService) SimulateStateChanges(ctx context.Context, transactionXDR, accountAddress, network string) (*types.SimulatedStateChanges, error) {
-	if m.SimulateStateChangesFunc != nil {
-		return m.SimulateStateChangesFunc(ctx, transactionXDR, accountAddress, network)
+// PreviewTransaction returns a stubbed simulation result.
+func (m *MockWalletBackendService) PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error) {
+	if m.PreviewTransactionFunc != nil {
+		return m.PreviewTransactionFunc(ctx, transactionXDR, accountAddress, network)
 	}
-	if m.SimulateStateChangesError != nil {
-		return nil, m.SimulateStateChangesError
+	if m.PreviewTransactionError != nil {
+		return nil, m.PreviewTransactionError
 	}
-	return m.SimulateStateChangesResult, nil
+	return m.PreviewTransactionResult, nil
+}
+
+// PreviewAuthEntry returns a stubbed simulation result.
+func (m *MockWalletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error) {
+	if m.PreviewAuthEntryFunc != nil {
+		return m.PreviewAuthEntryFunc(ctx, authEntryXDR, accountAddress, network)
+	}
+	if m.PreviewAuthEntryError != nil {
+		return nil, m.PreviewAuthEntryError
+	}
+	return m.PreviewAuthEntryResult, nil
 }
 
 type MockPricesService struct {

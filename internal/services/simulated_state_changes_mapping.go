@@ -8,12 +8,12 @@ import (
 	"github.com/stellar/freighter-backend-v2/internal/types"
 )
 
-// mapSimulatedStateChanges copies an SDK simulation result into the REST
+// mapTransactionPreview copies an SDK simulation result into the REST
 // shape, keeping only what a sign view shows for accountAddress. It drops the
 // fee row (the only row with no operation index), rows on other accounts, and
 // tokens no remaining row references. The result slices are always non-nil so
 // they encode as [].
-func mapSimulatedStateChanges(r *wbtypes.SimulatedStateChanges, accountAddress string) *types.SimulatedStateChanges {
+func mapTransactionPreview(r *wbtypes.SimulatedStateChanges, accountAddress string) *types.TransactionPreview {
 	stateChanges := make([]types.SimulatedStateChange, 0, len(r.StateChanges))
 	usedTokens := make(map[string]struct{})
 	for _, sc := range r.StateChanges {
@@ -35,7 +35,7 @@ func mapSimulatedStateChanges(r *wbtypes.SimulatedStateChanges, accountAddress s
 			TokenID: t.TokenID, Code: t.Code, Issuer: t.Issuer, Name: t.Name, Symbol: t.Symbol, Decimals: t.Decimals,
 		})
 	}
-	return &types.SimulatedStateChanges{
+	return &types.TransactionPreview{
 		LatestLedger: r.LatestLedger,
 		StateChanges: stateChanges,
 		Tokens:       tokens,

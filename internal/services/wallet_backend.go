@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stellar/wallet-backend/pkg/wbclient"
 	"github.com/stellar/wallet-backend/pkg/wbclient/auth"
 	wbtypes "github.com/stellar/wallet-backend/pkg/wbclient/types"
@@ -346,13 +347,13 @@ func (w *walletBackendService) GetAccountTransactions(ctx context.Context, addre
 	}, nil
 }
 
-// SimulateStateChanges previews the state changes an unsubmitted transaction
+// PreviewTransaction previews the state changes an unsubmitted transaction
 // would produce on accountAddress. A transaction wallet-backend cannot preview
 // is returned as a *types.SimulationRejectedError so callers can tell it from
 // an upstream failure.
-func (w *walletBackendService) SimulateStateChanges(ctx context.Context, transactionXDR, accountAddress, network string) (_ *types.SimulatedStateChanges, err error) {
+func (w *walletBackendService) PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (_ *types.TransactionPreview, err error) {
 	start := time.Now()
-	defer func() { w.recordWBCall("SimulateStateChanges", network, start, err) }()
+	defer func() { w.recordWBCall("PreviewTransaction", network, start, err) }()
 
 	client := w.configureNetworkClient(network)
 	if client == nil {
@@ -366,7 +367,81 @@ func (w *walletBackendService) SimulateStateChanges(ctx context.Context, transac
 		}
 		return nil, classifyWBError(err)
 	}
-	return mapSimulatedStateChanges(result, accountAddress), nil
+	return mapTransactionPreview(result, accountAddress), nil
+}
+
+// PreviewAuthEntry previews what the call an auth entry allows
+// would change on accountAddress. It simulates the entry's root call with no
+// auth attached and lists the calls the entry allows that the simulation did
+// not use. An entry that cannot be previewed is returned as a
+// *types.SimulationRejectedError.
+func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (_ *types.AuthEntryPreview, err error) {
+	// An unusable entry is rejected here, before the call is timed and counted.
+	authEntry, err := newAuthEntryTransaction(authEntryXDR, accountAddress, network)
+	if err != nil {
+		if rejected := authEntryRejection(err); rejected != nil {
+			return nil, rejected
+		}
+		return nil, err
+	}
+
+	start := time.Now()
+	defer func() { w.recordWBCall("PreviewAuthEntry", network, start, err) }()
+
+	client := w.configureNetworkClient(network)
+	if client == nil {
+		return nil, fmt.Errorf("wallet backend client not configured for network: %s", network)
+	}
+
+	result, err := client.SimulateStateChanges(ctx, authEntry.TransactionXDR)
+	if err != nil {
+		if rejected := simulationRejection(err); rejected != nil {
+			return nil, rejected
+		}
+		return nil, classifyWBError(err)
+	}
+
+	recorded := make([]xdr.SorobanAuthorizationEntry, len(result.AuthEntries))
+	for i, encoded := range result.AuthEntries {
+		if err = xdr.SafeUnmarshalBase64(encoded, &recorded[i]); err != nil {
+			return nil, &metrics.UpstreamError{Kind: "invalid_response", Err: fmt.Errorf("decoding simulated auth entry %d: %w", i, err)}
+		}
+	}
+	calls, err := callsNotPreviewed(recorded, accountAddress, authEntry.Invocation)
+	if err != nil {
+		if errors.Is(err, ErrAuthEntryInsufficient) {
+			return nil, &types.SimulationRejectedError{
+				Code:    types.SimulationCodeAuthEntryInsufficient,
+				Message: "the call needs an authorization from the account that the auth entry does not include",
+			}
+		}
+		return nil, err
+	}
+	return &types.AuthEntryPreview{
+		TransactionPreview: *mapTransactionPreview(result, accountAddress),
+		CallsNotPreviewed:  calls,
+	}, nil
+}
+
+// authEntryRejection returns the "cannot preview" outcome for an unusable auth
+// entry, or nil for any other error. Messages are fixed text.
+func authEntryRejection(err error) *types.SimulationRejectedError {
+	code := types.SimulationCodeInvalidAuthEntryXDR
+	var message string
+	switch {
+	case errors.Is(err, ErrInvalidAuthEntryXDR):
+		message = "auth_entry_xdr is not a Soroban authorization entry preimage"
+	case errors.Is(err, ErrAuthEntryNetworkMismatch):
+		message = "auth_entry_xdr is for a different network"
+	case errors.Is(err, ErrAuthEntryAddressMismatch):
+		message = "auth_entry_xdr is for a different address than account_address"
+	case errors.Is(err, ErrAuthEntryTooLarge):
+		code = types.SimulationCodeUnsupportedTransaction
+		message = "auth_entry_xdr has too many calls to preview"
+	default:
+		return nil
+	}
+	return &types.SimulationRejectedError{Code: code, Message: message}
 }
 
 // simulationRejection returns the "cannot preview" outcome carried by a

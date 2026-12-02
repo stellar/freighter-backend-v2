@@ -1,5 +1,5 @@
-// ABOUTME: HTTP handler for POST /api/v1/simulate-state-changes, the preview of an unsubmitted transaction.
-// ABOUTME: Validates the request and maps wallet-backend's "cannot preview" codes to 4xx responses.
+// ABOUTME: HTTP handler for POST /api/v1/simulate-state-changes, the preview of an unsubmitted transaction or auth entry.
+// ABOUTME: Validates the request and maps the "cannot preview" codes to 4xx responses.
 package handlers
 
 import (
@@ -31,18 +31,19 @@ func NewSimulateStateChangesHandler(walletBackendService types.WalletBackendServ
 	return &SimulateStateChangesHandler{WalletBackendService: walletBackendService}
 }
 
-// SimulateStateChangesRequest carries the transaction to preview and the
-// account the preview is for: the wallet account asked to sign. Only state
-// changes on that account are returned. A muxed (M...) address is treated as
-// its base account, which is where state changes are recorded.
+// SimulateStateChangesRequest carries what to preview and the account asked to
+// sign. Exactly one of TransactionXDR and AuthEntryXDR is set. AuthEntryXDR is
+// the preimage a wallet signs for an auth entry. Only state changes on the
+// account are returned. A muxed (M...) address is treated as its base account.
 type SimulateStateChangesRequest struct {
 	TransactionXDR string `json:"transaction_xdr"`
+	AuthEntryXDR   string `json:"auth_entry_xdr"`
 	AccountAddress string `json:"account_address"`
 }
 
-// SimulateStateChanges returns the state changes an unsubmitted transaction
-// would produce on one account. A transaction that cannot be previewed is a
-// 4xx whose extras.code carries wallet-backend's code.
+// SimulateStateChanges returns the state changes an unsubmitted transaction,
+// or the call an auth entry allows, would produce on one account. A request
+// that cannot be previewed is a 4xx whose extras.code says why.
 func (h *SimulateStateChangesHandler) SimulateStateChanges(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), SimulateStateChangesContextTimeout)
 	defer cancel()
@@ -57,10 +58,10 @@ func (h *SimulateStateChangesHandler) SimulateStateChanges(w http.ResponseWriter
 		if middleware.IsMaxBytesError(err) {
 			return httperror.RequestEntityTooLarge("Request body too large", err)
 		}
-		return httperror.BadRequest(fmt.Sprintf("invalid JSON: %s", err.Error()), err)
+		return httperror.BadRequest("invalid JSON", err)
 	}
-	if req.TransactionXDR == "" {
-		errStr := "transaction_xdr cannot be empty"
+	if (req.TransactionXDR == "") == (req.AuthEntryXDR == "") {
+		errStr := "exactly one of transaction_xdr and auth_entry_xdr must be set"
 		return httperror.BadRequest(errStr, errors.New(errStr))
 	}
 
@@ -70,7 +71,13 @@ func (h *SimulateStateChangesHandler) SimulateStateChanges(w http.ResponseWriter
 		return httperror.BadRequest(errStr, errors.New(errStr))
 	}
 
-	result, err := h.WalletBackendService.SimulateStateChanges(ctx, req.TransactionXDR, accountAddress, network)
+	var result any
+	var err error
+	if req.AuthEntryXDR != "" {
+		result, err = h.WalletBackendService.PreviewAuthEntry(ctx, req.AuthEntryXDR, accountAddress, network)
+	} else {
+		result, err = h.WalletBackendService.PreviewTransaction(ctx, req.TransactionXDR, accountAddress, network)
+	}
 	if err != nil {
 		var rejected *types.SimulationRejectedError
 		if errors.As(err, &rejected) {
@@ -97,11 +104,12 @@ func baseAccountAddress(address string) (string, bool) {
 	return muxed.ToAccountId().Address(), true
 }
 
-// simulationRejectedHTTPError maps a transaction that cannot be previewed to
-// 400 (the XDR does not decode) or 422 (it decodes but cannot be simulated).
+// simulationRejectedHTTPError maps a request that cannot be previewed to 400
+// (the XDR cannot be used) or 422 (it can be read but not previewed).
 func simulationRejectedHTTPError(rejected *types.SimulationRejectedError) *httperror.HttpError {
 	status := http.StatusUnprocessableEntity
-	if rejected.Code == types.SimulationCodeInvalidTransactionXDR {
+	switch rejected.Code {
+	case types.SimulationCodeInvalidTransactionXDR, types.SimulationCodeInvalidAuthEntryXDR:
 		status = http.StatusBadRequest
 	}
 	return httperror.NewHttpError(rejected.Message, rejected, status, map[string]interface{}{"code": rejected.Code})
