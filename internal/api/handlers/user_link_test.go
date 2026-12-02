@@ -345,7 +345,7 @@ func TestUserLink_ClusterFullIs409(t *testing.T) {
 	iat := time.Unix(1700000000, 0)
 	P, K := newLinkKey(t), newLinkKey(t)
 	m := metrics.NewUserLink(prometheus.NewRegistry())
-	linker := &fakeLinker{err: fmt.Errorf("%w: 257 sources, max 256", users.ErrClusterFull)}
+	linker := &fakeLinker{err: fmt.Errorf("%w: 1001 sources, max 1000", users.ErrClusterFull)}
 
 	_, err := doLinkWithMetrics(t, linker, m, P.id, iat, UserLinkRequest{Sources: []UserLinkSource{
 		P.consent(auth.SourceKindPhrase, P.id, iat),

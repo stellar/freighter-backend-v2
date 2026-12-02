@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// MaxLinkSources bounds how many sources one link request may carry. A wallet
-// is one phrase plus a handful of account keys, so 32 covers any real client in
+// MaxLinkSources bounds how many sources one link request may carry. Most
+// wallets are one phrase plus a handful of account keys, so 32 covers them in
 // one call, and a client with more links them in several calls under the same
 // signer. The cap exists because every row this endpoint writes is permanent
 // and any self-minted key can write some: it bounds how far one request
@@ -24,11 +24,13 @@ const MaxLinkSources = 32
 // MaxSourcesPerUser bounds how many sources one user can hold. Link and GET
 // /api/v1/user both return the whole cluster, and rows are never retired, so
 // without a bound one signer calling Link in a loop could grow a cluster until
-// every request for it reads and serializes megabytes. A real wallet is one
-// phrase and a handful of account keys; 256 is far above that and keeps a full
-// cluster to roughly 33 KB of JSON. The value errs high on purpose: there is no
-// unlink, so a user who reaches the cap stays there.
-const MaxSourcesPerUser = 256
+// every request for it reads and serializes megabytes. Clients link each
+// account key as its own source next to the phrase, so a wallet with several
+// phrases and many accounts holds a few hundred sources at the outside. 1000
+// is above that and keeps a full cluster to roughly 130 KB of JSON. The value
+// errs high on purpose: there is no unlink, so a user who reaches the cap
+// stays there.
+const MaxSourcesPerUser = 1000
 
 // ErrClusterFull means the request would have taken the caller's user past
 // MaxSourcesPerUser. The whole request is rejected and nothing is written,
