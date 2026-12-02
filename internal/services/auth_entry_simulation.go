@@ -164,7 +164,7 @@ func callsNotPreviewed(recorded []xdr.SorobanAuthorizationEntry, accountAddress 
 
 // appendCallsNotPreviewed walks one call of the entry. used is the recorded
 // call matched with it, or nil. Each recorded sub-call is matched to the first
-// unused sub-call of the entry that makes the same call.
+// unused sub-call of the entry that makes the same call, as the network does.
 func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entry xdr.SorobanAuthorizedInvocation, used *xdr.SorobanAuthorizedInvocation, path []int) ([]types.CallNotPreviewed, error) {
 	if used == nil {
 		call, err := newCallNotPreviewed(entry.Function, path)

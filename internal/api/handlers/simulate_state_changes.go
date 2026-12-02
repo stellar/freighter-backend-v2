@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -54,7 +55,7 @@ func (h *SimulateStateChangesHandler) SimulateStateChanges(w http.ResponseWriter
 	}
 
 	var req SimulateStateChangesRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(r.Body, &req); err != nil {
 		if middleware.IsMaxBytesError(err) {
 			return httperror.RequestEntityTooLarge("Request body too large", err)
 		}
@@ -88,6 +89,22 @@ func (h *SimulateStateChangesHandler) SimulateStateChanges(w http.ResponseWriter
 
 	w.Header().Set("Content-Type", "application/json")
 	return response.OK(w, HttpResponse{Data: result})
+}
+
+// decodeJSONBody decodes a body that holds one JSON value and nothing else. It
+// reads to the end of the body, so the body size limit applies to all of it.
+func decodeJSONBody(body io.Reader, dest any) error {
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(dest); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("unexpected data after the JSON value")
+		}
+		return err
+	}
+	return nil
 }
 
 // baseAccountAddress returns the address state changes are recorded under:

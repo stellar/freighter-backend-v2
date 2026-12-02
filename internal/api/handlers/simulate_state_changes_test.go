@@ -203,6 +203,32 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		assert.Equal(t, "invalid JSON", herr.Message)
 	})
 
+	t.Run("data after the JSON object", func(t *testing.T) {
+		t.Parallel()
+		const valid = `{"transaction_xdr":"AAAA","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`
+		result := &types.TransactionPreview{StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}}
+		for name, tc := range map[string]struct {
+			body   string
+			status int
+		}{
+			"whitespace within the limit is accepted": {valid + "\n  ", http.StatusOK},
+			"whitespace past the limit is a 413":      {valid + strings.Repeat(" ", 8192), http.StatusRequestEntityTooLarge},
+			"a second value is a 400":                 {valid + `{}`, http.StatusBadRequest},
+		} {
+			rr := httptest.NewRecorder()
+			req := simulateRequest("/x?network=PUBLIC", tc.body)
+			req.Body = http.MaxBytesReader(rr, req.Body, 1024)
+			err := NewSimulateStateChangesHandler(&utils.MockWalletBackendService{PreviewTransactionResult: result}).SimulateStateChanges(rr, req)
+			if tc.status == http.StatusOK {
+				require.NoError(t, err, name)
+				continue
+			}
+			var herr *httperror.HttpError
+			require.True(t, errors.As(err, &herr), "%s: expected HttpError, got %v", name, err)
+			assert.Equal(t, tc.status, herr.StatusCode, name)
+		}
+	})
+
 	rejections := []struct {
 		code   string
 		status int
