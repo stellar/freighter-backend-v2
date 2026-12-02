@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/stellar/freighter-backend-v2/internal/api"
 	"github.com/stellar/freighter-backend-v2/internal/api/handlers"
 	"github.com/stellar/freighter-backend-v2/internal/config"
 	"github.com/stellar/freighter-backend-v2/internal/services"
@@ -349,8 +350,8 @@ func TestServeCmd_AcceptsAuthClockSkewLeewayBoundaries(t *testing.T) {
 }
 
 // The defaults: 1H=5m, 1D=15m, 1W=1h, 1M=6h, 1Y=24h, ALL=7d; fetch
-// budget 9s (matching prices); $7k volume threshold with the unit conversion
-// shipped DISABLED (divisor 0 → verdict null); stats TTL 1h.
+// budget 9s (matching prices); $7k volume threshold with volume7d converted
+// at 1e7 (USD scaled by 1e7); stats TTL 1h.
 func TestServeCmd_PriceHistoryFlagDefaults(t *testing.T) {
 	t.Parallel()
 
@@ -385,7 +386,7 @@ func TestServeCmd_PriceHistoryFlagDefaults(t *testing.T) {
 
 	divisor, err := cmd.Flags().GetFloat64("price-history-volume-7d-conversion-divisor")
 	require.NoError(t, err)
-	assert.Equal(t, float64(0), divisor, "the volume7d unit conversion ships disabled — enabling it is a config change")
+	assert.Equal(t, float64(10000000), divisor, "Stellar Expert's volume7d is USD scaled by 1e7, so the verdict works with no config")
 }
 
 func TestServeCmd_PriceHistoryValidation(t *testing.T) {
@@ -526,4 +527,129 @@ func TestServeCmd_RejectsDurationSecondsThatOverflow(t *testing.T) {
 		require.NoError(t, err, "the boundary is the largest value that survives the multiply")
 		assert.EqualValues(t, maxDurationSeconds, serveCmd.Cfg.PriceHistoryConfig.CacheTTL1DSeconds)
 	})
+}
+
+func executeServeWithArgs(t *testing.T) *config.Config {
+	t.Helper()
+	serveCmd := &ServeCmd{Cfg: &config.Config{}}
+	cmd := serveCmd.Command()
+	cmd.RunE = func(*cobra.Command, []string) error { return nil }
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--db-enabled=false"})
+	require.NoError(t, cmd.Execute())
+	return serveCmd.Cfg
+}
+
+func TestServeCmd_SwapDefaults(t *testing.T) {
+	// No t.Parallel(): t.Setenv is incompatible with parallel tests.
+	t.Setenv("DATABASE_URL", "")
+
+	cfg := executeServeWithArgs(t)
+	assert.False(t, cfg.SwapConfig.LifiEnabled)
+	assert.Equal(t, 4, cfg.SwapConfig.SourceTimeoutSeconds)
+	assert.Equal(t, "", cfg.SwapConfig.LifiAPIKey)
+	assert.Equal(t, "https://horizon-futurenet.stellar.org", cfg.HorizonConfig.HorizonFuturenetURL)
+}
+
+func TestServeCmd_SwapEnvOverrides(t *testing.T) {
+	// No t.Parallel(): t.Setenv is incompatible with parallel tests.
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("SWAP_LIFI_ENABLED", "true")
+	t.Setenv("SWAP_LIFI_API_KEY", "k")
+	t.Setenv("SWAP_SOURCE_TIMEOUT_SECONDS", "2")
+	t.Setenv("SWAP_SDEX_ORDERBOOK_PUBNET_URL", "http://ob-pubnet")
+	t.Setenv("SWAP_SDEX_ORDERBOOK_TESTNET_URL", "http://ob-testnet")
+	t.Setenv("SWAP_SDEX_ORDERBOOK_FUTURENET_URL", "http://ob-futurenet")
+
+	cfg := executeServeWithArgs(t)
+	assert.True(t, cfg.SwapConfig.LifiEnabled)
+	assert.Equal(t, "k", cfg.SwapConfig.LifiAPIKey)
+	assert.Equal(t, 2, cfg.SwapConfig.SourceTimeoutSeconds)
+	assert.Equal(t, "http://ob-pubnet", cfg.SwapConfig.SdexOrderbookPubnetURL)
+	assert.Equal(t, "http://ob-testnet", cfg.SwapConfig.SdexOrderbookTestnetURL)
+	assert.Equal(t, "http://ob-futurenet", cfg.SwapConfig.SdexOrderbookFuturenetURL)
+}
+
+func TestServeCmd_LifiRequiresAPIKey(t *testing.T) {
+	t.Parallel()
+	_, err := execServe(t, "--db-enabled=false", "--swap-lifi-enabled")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--swap-lifi-api-key (env SWAP_LIFI_API_KEY) is required when --swap-lifi-enabled is true")
+
+	s, err := execServe(t, "--db-enabled=false", "--swap-lifi-enabled", "--swap-lifi-api-key", "k")
+	require.NoError(t, err)
+	assert.True(t, s.Cfg.SwapConfig.LifiEnabled)
+}
+
+func TestServeCmd_SwapSourceTimeoutStaysBelowWriteTimeout(t *testing.T) {
+	t.Parallel()
+	limit := int(api.DefaultWriteTimeout / time.Second)
+	_, err := execServe(t, "--db-enabled=false", "--swap-source-timeout-seconds", strconv.Itoa(limit))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--swap-source-timeout-seconds="+strconv.Itoa(limit)+" must be below the server write timeout")
+
+	s, err := execServe(t, "--db-enabled=false", "--swap-source-timeout-seconds", strconv.Itoa(limit-1))
+	require.NoError(t, err)
+	assert.Equal(t, limit-1, s.Cfg.SwapConfig.SourceTimeoutSeconds)
+}
+
+// The agreed defaults for /assets/search. StellarExpert bills every call we
+// make, so the TTL sets the price of a popular query (one call per window)
+// and the cap bounds the price of a single call.
+func TestServeCmd_AssetSearchFlagDefaults(t *testing.T) {
+	t.Parallel()
+
+	cmd := (&ServeCmd{Cfg: &config.Config{}}).Command()
+
+	ttl, err := cmd.Flags().GetInt("asset-search-cache-ttl-seconds")
+	require.NoError(t, err)
+	assert.Equal(t, 21600, ttl, "6 hours")
+
+	emptyTTL, err := cmd.Flags().GetInt("asset-search-empty-cache-ttl-seconds")
+	require.NoError(t, err)
+	assert.Equal(t, 300, emptyTTL, "5 minutes")
+
+	maxLimit, err := cmd.Flags().GetInt("asset-search-max-limit")
+	require.NoError(t, err)
+	assert.Equal(t, 100, maxLimit)
+}
+
+func TestServeCmd_AssetSearchValidation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		// A zero TTL would silently turn off caching against a paid upstream.
+		{"zero cache TTL", []string{"--asset-search-cache-ttl-seconds", "0"}, "--asset-search-cache-ttl-seconds=0 must be positive"},
+		{"zero empty-answer cache TTL", []string{"--asset-search-empty-cache-ttl-seconds", "0"}, "--asset-search-empty-cache-ttl-seconds=0 must be positive"},
+		{"zero max limit", []string{"--asset-search-max-limit", "0"}, "--asset-search-max-limit=0 must be positive"},
+		{"negative max limit", []string{"--asset-search-max-limit", "-1"}, "--asset-search-max-limit=-1 must be positive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := execServe(t, tc.args...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestServeCmd_AssetSearchAcceptsValidConfig(t *testing.T) {
+	t.Parallel()
+
+	serveCmd, err := execServe(t,
+		"--asset-search-cache-ttl-seconds", "900",
+		"--asset-search-empty-cache-ttl-seconds", "120",
+		"--asset-search-max-limit", "50",
+		"--database-url", "postgres://localhost/test",
+	)
+	require.NoError(t, err)
+	assert.Equal(t, 900, serveCmd.Cfg.AssetSearchConfig.CacheTTLSeconds)
+	assert.Equal(t, 120, serveCmd.Cfg.AssetSearchConfig.EmptyCacheTTLSeconds)
+	assert.Equal(t, 50, serveCmd.Cfg.AssetSearchConfig.MaxLimit)
 }

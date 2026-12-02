@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -54,6 +55,9 @@ func (s *ServeCmd) Command() *cobra.Command {
 			if n := s.Cfg.PricesConfig.MaxTokensPerRequest; n <= 0 {
 				return fmt.Errorf("--max-tokens-per-request=%d must be positive", n)
 			}
+			if n := s.Cfg.AssetSearchConfig.MaxLimit; n <= 0 {
+				return fmt.Errorf("--asset-search-max-limit=%d must be positive", n)
+			}
 			// Every integer-seconds flag that internal/api/serve.go multiplies
 			// by time.Second, bounded on both sides in one place. Past
 			// maxDurationSeconds the multiply wraps and the override is
@@ -76,6 +80,9 @@ func (s *ServeCmd) Command() *cobra.Command {
 				{"price-history-cache-ttl-all-seconds", s.Cfg.PriceHistoryConfig.CacheTTLALLSeconds, false},
 				{"price-history-fetch-timeout-seconds", s.Cfg.PriceHistoryConfig.FetchTimeoutSeconds, false},
 				{"token-stats-cache-ttl-seconds", s.Cfg.PriceHistoryConfig.TokenStatsCacheTTLSeconds, false},
+				{"swap-source-timeout-seconds", s.Cfg.SwapConfig.SourceTimeoutSeconds, false},
+				{"asset-search-cache-ttl-seconds", s.Cfg.AssetSearchConfig.CacheTTLSeconds, false},
+				{"asset-search-empty-cache-ttl-seconds", s.Cfg.AssetSearchConfig.EmptyCacheTTLSeconds, false},
 			} {
 				switch {
 				case f.zeroOK && f.value < 0:
@@ -85,6 +92,12 @@ func (s *ServeCmd) Command() *cobra.Command {
 				case int64(f.value) > maxDurationSeconds:
 					return fmt.Errorf("--%s=%d overflows when converted to a duration; must be <= %d", f.name, f.value, maxDurationSeconds)
 				}
+			}
+			if n := s.Cfg.SwapConfig.SourceTimeoutSeconds; time.Duration(n)*time.Second >= api.DefaultWriteTimeout {
+				return fmt.Errorf("--swap-source-timeout-seconds=%d must be below the server write timeout (%s)", n, api.DefaultWriteTimeout)
+			}
+			if s.Cfg.SwapConfig.LifiEnabled && s.Cfg.SwapConfig.LifiAPIKey == "" {
+				return errors.New("--swap-lifi-api-key (env SWAP_LIFI_API_KEY) is required when --swap-lifi-enabled is true")
 			}
 			// The volume threshold and conversion divisor are magnitudes
 			// where 0 is meaningful ("guard disabled" / "conversion not
@@ -172,6 +185,13 @@ func (s *ServeCmd) Command() *cobra.Command {
 	// Horizon Config
 	cmd.Flags().StringVar(&s.Cfg.HorizonConfig.HorizonPubnetURL, "horizon-pubnet-url", "https://horizon.stellar.org/", "The URL of the pubnet Horizon")
 	cmd.Flags().StringVar(&s.Cfg.HorizonConfig.HorizonTestnetURL, "horizon-testnet-url", "https://horizon-testnet.stellar.org", "The URL of the testnet Horizon")
+	cmd.Flags().StringVar(&s.Cfg.HorizonConfig.HorizonFuturenetURL, "horizon-futurenet-url", "https://horizon-futurenet.stellar.org", "The URL of the futurenet Horizon")
+	cmd.Flags().BoolVar(&s.Cfg.SwapConfig.LifiEnabled, "swap-lifi-enabled", false, "Enable the LI.FI swap source")
+	cmd.Flags().IntVar(&s.Cfg.SwapConfig.SourceTimeoutSeconds, "swap-source-timeout-seconds", 4, "Per-source timeout in seconds for swap quote requests")
+	cmd.Flags().StringVar(&s.Cfg.SwapConfig.LifiAPIKey, "swap-lifi-api-key", "", "LI.FI API key")
+	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookPubnetURL, "swap-sdex-orderbook-pubnet-url", "", "sdex-orderbook base URL for pubnet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
+	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookTestnetURL, "swap-sdex-orderbook-testnet-url", "", "sdex-orderbook base URL for testnet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
+	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookFuturenetURL, "swap-sdex-orderbook-futurenet-url", "", "sdex-orderbook base URL for futurenet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
 
 	// Redis Config
 	cmd.Flags().StringVar(&s.Cfg.RedisConfig.ConnectionName, "redis-connection-name", "freighter-redis", "The name of the Redis connection")
@@ -229,9 +249,14 @@ func (s *ServeCmd) Command() *cobra.Command {
 	// the cache for the next request. Raising this past the handler cap is
 	// therefore a cache-warming lever, never a way to answer a slow request.
 	cmd.Flags().IntVar(&s.Cfg.PriceHistoryConfig.FetchTimeoutSeconds, "price-history-fetch-timeout-seconds", int(handlers.TokenPriceHistoryContextTimeout/time.Second), "Budget for each uncached price-history/token-stats upstream fetch (seconds). Defaults to the handler's request cap; above that it only warms the cache, since the caller has already been answered 503")
-	cmd.Flags().Float64Var(&s.Cfg.PriceHistoryConfig.MinVolume7dUSD, "price-history-min-volume-7d-usd", 7000, "Low-volume warning threshold in USD 7-day volume; 0 disables the guard and the verdict reads false (the check ran, nothing is flagged). Two things still outrank a disabled guard and report null: the verdict stays null until --price-history-volume-7d-conversion-divisor is also set, and a failed or absent asset payload is null rather than false, because degradation is not a clean bill of health")
-	cmd.Flags().Float64Var(&s.Cfg.PriceHistoryConfig.Volume7dConversionDivisor, "price-history-volume-7d-conversion-divisor", 0, "Divisor converting the raw upstream volume7d into USD (raw ÷ divisor). The raw units are unconfirmed, so the default 0 disables the conversion and the lowVolume verdict is reported null — unknown rather than a false that would assert a check that never ran; set once units are confirmed (a config change, not a code change)")
+	cmd.Flags().Float64Var(&s.Cfg.PriceHistoryConfig.MinVolume7dUSD, "price-history-min-volume-7d-usd", 7000, "Low-volume warning threshold in USD 7-day volume; 0 disables the guard and the verdict reads false (the check ran, nothing is flagged). Two things still outrank a disabled guard and report null: the verdict is null while --price-history-volume-7d-conversion-divisor is 0, and a failed or absent asset payload is null rather than false, because degradation is not a clean bill of health")
+	cmd.Flags().Float64Var(&s.Cfg.PriceHistoryConfig.Volume7dConversionDivisor, "price-history-volume-7d-conversion-divisor", 10_000_000, "Divisor converting the raw upstream volume7d into USD (raw ÷ divisor). Stellar Expert reports volume7d as USD scaled by 1e7, whatever the token's decimals; 0 disables the conversion and the lowVolume verdict is reported null")
 	cmd.Flags().IntVar(&s.Cfg.PriceHistoryConfig.TokenStatsCacheTTLSeconds, "token-stats-cache-ttl-seconds", 3600, "Redis TTL for the cached token-stats asset payload (seconds), shared with the history service's volume verdict")
+
+	// Asset Search Config (GET /api/v1/assets/search)
+	cmd.Flags().IntVar(&s.Cfg.AssetSearchConfig.CacheTTLSeconds, "asset-search-cache-ttl-seconds", int(services.DefaultAssetSearchCacheTTL/time.Second), "Redis TTL for cached /assets/search answers (seconds). StellarExpert bills every call, so each distinct query costs one paid call per window")
+	cmd.Flags().IntVar(&s.Cfg.AssetSearchConfig.EmptyCacheTTLSeconds, "asset-search-empty-cache-ttl-seconds", int(services.DefaultAssetSearchEmptyCacheTTL/time.Second), "Redis TTL for /assets/search answers with no records (seconds), so a token searched before StellarExpert indexes it shows up soon after. Capped at --asset-search-cache-ttl-seconds")
+	cmd.Flags().IntVar(&s.Cfg.AssetSearchConfig.MaxLimit, "asset-search-max-limit", services.DefaultAssetSearchMaxLimit, "Largest limit parameter /assets/search forwards to StellarExpert; larger values are clamped to it. The cost of one call grows with it (about 10 + 6×limit units per search)")
 
 	return cmd
 }

@@ -15,9 +15,11 @@ type Config struct {
 	HorizonConfig       HorizonConfig
 	PricesConfig        PricesConfig
 	PriceHistoryConfig  PriceHistoryConfig
+	AssetSearchConfig   AssetSearchConfig
 	BlockaidConfig      BlockaidConfig
 	CoinbaseConfig      CoinbaseConfig
 	WalletBackendConfig WalletBackendConfig
+	SwapConfig          SwapConfig
 }
 
 type AppConfig struct {
@@ -133,8 +135,19 @@ func (c DatabaseConfig) ValidatePoolConfig() error {
 }
 
 type HorizonConfig struct {
-	HorizonPubnetURL  string
-	HorizonTestnetURL string
+	HorizonPubnetURL    string
+	HorizonTestnetURL   string
+	HorizonFuturenetURL string
+}
+
+type SwapConfig struct {
+	LifiEnabled          bool
+	SourceTimeoutSeconds int
+	LifiAPIKey           string
+
+	SdexOrderbookPubnetURL    string
+	SdexOrderbookTestnetURL   string
+	SdexOrderbookFuturenetURL string
 }
 
 type PricesConfig struct {
@@ -146,6 +159,23 @@ type PricesConfig struct {
 	PriceFetchTimeoutSeconds  int
 	MaxTokensPerRequest       int
 	MaxConcurrentPriceFetches int
+}
+
+// AssetSearchConfig tunes GET /api/v1/assets/search, the cached StellarExpert
+// /asset proxy. Values are env-var backed (flag-name upper-snake) and
+// fail-fast validated in the serve command's PersistentPreRunE.
+type AssetSearchConfig struct {
+	// CacheTTLSeconds is how long one query's answer is reused
+	// (assetsearch:v1 entries). StellarExpert bills every call, so this sets
+	// the price of a popular query: one paid call per window.
+	CacheTTLSeconds int
+	// EmptyCacheTTLSeconds is how long an answer with no records is reused,
+	// so a token searched before StellarExpert indexes it shows up soon
+	// after. The service caps it at CacheTTLSeconds.
+	EmptyCacheTTLSeconds int
+	// MaxLimit is the largest `limit` forwarded upstream; larger values are
+	// clamped to it. The cost of one call grows with it.
+	MaxLimit int
 }
 
 // PriceHistoryConfig tunes the token-price-history and token-stats
@@ -168,11 +198,10 @@ type PriceHistoryConfig struct {
 	// (0 disables the guard).
 	MinVolume7dUSD float64
 	// Volume7dConversionDivisor converts the raw upstream volume7d into USD
-	// (raw ÷ divisor). The raw units are UNCONFIRMED, so the default 0
-	// leaves the conversion disabled, which makes the lowVolume verdict
+	// (raw ÷ divisor). Stellar Expert reports it as USD scaled by 1e7, the
+	// default. 0 disables the conversion and makes the lowVolume verdict
 	// NULL — with no conversion there is no check to pass, and a false
-	// would assert one that never ran. Enabling the guard once units are
-	// confirmed is a config change, not a code change.
+	// would assert one that never ran.
 	Volume7dConversionDivisor float64
 	// TokenStatsCacheTTLSeconds is the tokenstats:v1 asset-payload cache TTL.
 	TokenStatsCacheTTLSeconds int

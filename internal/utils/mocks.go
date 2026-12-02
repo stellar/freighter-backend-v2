@@ -2,21 +2,25 @@ package utils
 
 import (
 	"context"
+	"encoding/json"
+	"net/url"
 
-	"github.com/stellar/freighter-backend-v2/internal/types"
 	"github.com/stellar/go-stellar-sdk/clients/rpcclient"
 	"github.com/stellar/go-stellar-sdk/txnbuild"
 	"github.com/stellar/go-stellar-sdk/xdr"
+
+	"github.com/stellar/freighter-backend-v2/internal/types"
 )
 
 type MockRPCService struct {
-	SimulateError          error
-	SimulateResultOverride *xdr.ScVal
-	SimulatePanic          bool
-	TokenURIOverride       string
-	GetLedgerEntryOverride []types.LedgerEntryMap
-	GetLedgerEntryError    error
-	GetHealthFunc          func(network string) (types.GetHealthResponse, error)
+	SimulateError           error
+	SimulateResultOverride  *xdr.ScVal
+	SimulatePanic           bool
+	TokenURIOverride        string
+	GetLedgerEntryOverride  []types.LedgerEntryMap
+	GetLedgerEntryError     error
+	GetLedgerEntriesXDRFunc func(keys []string, network string) (map[string]string, error)
+	GetHealthFunc           func(network string) (types.GetHealthResponse, error)
 }
 
 func (m *MockRPCService) ConfigureNetworkClient(network string) *rpcclient.Client {
@@ -101,6 +105,13 @@ func (m *MockRPCService) GetLedgerEntries(ctx context.Context, keys []string, ne
 
 	if m.GetLedgerEntryError != nil {
 		return nil, m.GetLedgerEntryError
+	}
+	return nil, nil
+}
+
+func (m *MockRPCService) GetLedgerEntriesXDR(ctx context.Context, keys []string, network string) (map[string]string, error) {
+	if m.GetLedgerEntriesXDRFunc != nil {
+		return m.GetLedgerEntriesXDRFunc(keys, network)
 	}
 	return nil, nil
 }
@@ -203,6 +214,28 @@ func (m *MockPriceHistoryService) GetPriceHistory(ctx context.Context, canonical
 		return m.GetPriceHistoryOverride, nil
 	}
 	return &types.TokenPriceHistory{Range: historyRange, Currency: "USD", Points: []types.PricePoint{}}, nil
+}
+
+// MockAssetSearchService answers SearchAssets with Body or Err and records
+// what it was called with.
+type MockAssetSearchService struct {
+	Body        json.RawMessage
+	Err         error
+	Calls       int
+	LastNetwork string
+	LastParams  url.Values
+}
+
+func (m *MockAssetSearchService) Name() string { return "mock-asset-search" }
+
+func (m *MockAssetSearchService) SearchAssets(ctx context.Context, network string, params url.Values) (json.RawMessage, error) {
+	m.Calls++
+	m.LastNetwork = network
+	m.LastParams = params
+	if m.Err != nil {
+		return nil, m.Err
+	}
+	return m.Body, nil
 }
 
 type MockTokenStatsService struct {
