@@ -3,6 +3,7 @@
 package services
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -170,6 +171,27 @@ func TestMapTransactionPreview_Envelope(t *testing.T) {
 		}, "GFEE")
 		assert.NotNil(t, got.StateChanges)
 		assert.Empty(t, got.StateChanges)
+	})
+
+	t.Run("sorts rows by operation and keeps their order within one", func(t *testing.T) {
+		t.Parallel()
+		row := func(opIndex int32, amount string) *wbtypes.SimulatedBalanceChange {
+			return &wbtypes.SimulatedBalanceChange{
+				BaseSimulatedStateChangeFields: wbtypes.BaseSimulatedStateChangeFields{AccountAddress: "GSIGNER", OperationIndex: &opIndex},
+				TokenID:                        "CUSDC", Amount: amount,
+			}
+		}
+		source := []wbtypes.SimulatedStateChangeNode{row(2, "a"), row(0, "b"), row(1, "c"), row(0, "d"), row(2, "e")}
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{StateChanges: source}, "GSIGNER")
+
+		var order []string
+		for _, stateChange := range got.StateChanges {
+			balance, ok := stateChange.(*types.SimulatedBalanceChange)
+			require.True(t, ok)
+			order = append(order, fmt.Sprintf("%d%s", *balance.OperationIndex, balance.Amount))
+		}
+		assert.Equal(t, []string{"0b", "0d", "1c", "2a", "2e"}, order)
+		assert.Equal(t, "a", source[0].(*wbtypes.SimulatedBalanceChange).Amount, "the input is not reordered")
 	})
 
 	t.Run("keeps only rows on the requested account and the tokens they use", func(t *testing.T) {

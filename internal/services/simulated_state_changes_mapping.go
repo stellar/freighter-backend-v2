@@ -3,6 +3,9 @@
 package services
 
 import (
+	"cmp"
+	"slices"
+
 	wbtypes "github.com/stellar/wallet-backend/pkg/wbclient/types"
 
 	"github.com/stellar/freighter-backend-v2/internal/types"
@@ -11,15 +14,25 @@ import (
 // mapTransactionPreview copies an SDK simulation result into the REST
 // shape, keeping only what a sign view shows for accountAddress. It drops the
 // fee row (the only row with no operation index), rows on other accounts, and
-// tokens no remaining row references. The result slices are always non-nil so
-// they encode as [].
+// tokens no remaining row references. Rows are sorted by operation index and
+// keep their order within an operation. The result slices are always non-nil
+// so they encode as [].
 func mapTransactionPreview(r *wbtypes.SimulatedStateChanges, accountAddress string) *types.TransactionPreview {
-	stateChanges := make([]types.SimulatedStateChange, 0, len(r.StateChanges))
-	usedTokens := make(map[string]struct{})
+	kept := make([]wbtypes.SimulatedStateChangeNode, 0, len(r.StateChanges))
 	for _, sc := range r.StateChanges {
 		if sc == nil || sc.GetOperationIndex() == nil || sc.GetAccountAddress() != accountAddress {
 			continue
 		}
+		kept = append(kept, sc)
+	}
+	// wallet-backend does not order rows by operation.
+	slices.SortStableFunc(kept, func(a, b wbtypes.SimulatedStateChangeNode) int {
+		return cmp.Compare(*a.GetOperationIndex(), *b.GetOperationIndex())
+	})
+
+	stateChanges := make([]types.SimulatedStateChange, 0, len(kept))
+	usedTokens := make(map[string]struct{})
+	for _, sc := range kept {
 		mapped := mapSimulatedStateChange(sc)
 		if tokenID := simulatedTokenID(mapped); tokenID != "" {
 			usedTokens[tokenID] = struct{}{}
