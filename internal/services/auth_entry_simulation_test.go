@@ -250,6 +250,20 @@ func TestCallsNotPreviewed(t *testing.T) {
 			recorded: []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "pull")))},
 			want:     []types.CallNotPreviewed{call("pull", 1)},
 		},
+		"repeated sub-calls with different sub-calls are matched in order": {
+			entry: ptr(authEntryInvocation(t, "swap", authEntryInvocation(t, "pull", authEntryInvocation(t, "inner")), authEntryInvocation(t, "pull"))),
+			recorded: []xdr.SorobanAuthorizationEntry{
+				recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "pull"))),
+			},
+			want: []types.CallNotPreviewed{call("inner", 0, 0), call("pull", 1)},
+		},
+		"a later repeated sub-call cannot use what the first one allows": {
+			entry: ptr(authEntryInvocation(t, "swap", authEntryInvocation(t, "pull"), authEntryInvocation(t, "pull", authEntryInvocation(t, "inner")))),
+			recorded: []xdr.SorobanAuthorizationEntry{
+				recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "pull", authEntryInvocation(t, "inner")))),
+			},
+			wantErr: ErrAuthEntryInsufficient,
+		},
 		"the simulation used a sub-call the entry does not allow": {
 			recorded: []xdr.SorobanAuthorizationEntry{
 				recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "pull"), authEntryInvocation(t, "burn"))),
