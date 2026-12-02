@@ -17,8 +17,24 @@ import (
 // one call, and a client with more links them in several calls under the same
 // signer. The cap exists because every row this endpoint writes is permanent
 // and any self-minted key can write some: it bounds how far one request
-// amplifies into storage and into ed25519 verifies.
+// amplifies into storage and into ed25519 verifies. It does not bound a user:
+// MaxSourcesPerUser does.
 const MaxLinkSources = 32
+
+// MaxSourcesPerUser bounds how many sources one user can hold. Link and GET
+// /api/v1/user both return the whole cluster, and rows are never retired, so
+// without a bound one signer calling Link in a loop could grow a cluster until
+// every request for it reads and serializes megabytes. A real wallet is one
+// phrase and a handful of account keys; 256 is far above that and keeps a full
+// cluster to roughly 33 KB of JSON. The value errs high on purpose: there is no
+// unlink, so a user who reaches the cap stays there.
+const MaxSourcesPerUser = 256
+
+// ErrClusterFull means the request would have taken the caller's user past
+// MaxSourcesPerUser. The whole request is rejected and nothing is written,
+// including sources that would have fit. A request that adds nothing new still
+// succeeds for a user already at the cap.
+var ErrClusterFull = errors.New("user already holds the maximum number of sources")
 
 // Per-statement timeouts, applied with SET LOCAL so they end with the
 // transaction. They bound the work on the Postgres side, which the caller's
@@ -159,13 +175,26 @@ func NewLinker(db TxBeginner) *Linker {
 //     so an id that comes back unwritten has a committed row.
 //  4. Re-read the unwritten ids. A row under the caller's user needs nothing; a
 //     row under another user goes in Conflicts and is left untouched.
+//  5. Read the cluster back. If this call wrote rows and the cluster is now
+//     larger than MaxSourcesPerUser, fail with ErrClusterFull; the rollback
+//     discards every row this call wrote.
+//
+// A caller joining an EXISTING user also locks that users row (FOR NO KEY
+// UPDATE) between steps 2 and 3. The signer lock only serializes one signer,
+// and two different members of a cluster may link at once; without the row
+// lock both could pass step 5 on a count that excludes the other's rows. The
+// lock order is always signer advisory lock, then users row, then the sorted
+// insert, and a transaction locks at most one users row, so the row lock adds
+// no deadlock. A caller that just created its users row skips it: nobody else
+// can see that row yet.
 //
 // Invariants this preserves: a claimed source is never moved, two populated
 // clusters never combine, no row is ever retired, no users row is ever deleted,
 // and canonical_source_id is never updated.
 //
-// Errors: ErrTimeout when the transaction's own lock or statement timeout
-// fires (see classifyTimeout); the request context's error when it
+// Errors: ErrClusterFull when the cap in step 5 is hit; ErrTimeout when the
+// transaction's own lock or statement timeout fires (see classifyTimeout),
+// which includes a wait on the users row lock; the request context's error when it
 // ends first; anything else, including a CHECK violation from malformed
 // arguments, is a database failure.
 func (l *Linker) Link(ctx context.Context, signerID string, sources []Source) (*LinkResult, error) {
@@ -215,6 +244,9 @@ func (l *Linker) link(ctx context.Context, signerID string, sources []Source) (*
 	switch {
 	case err == nil:
 		// The caller is an existing user.
+		if err = lockUser(ctx, tx, userID); err != nil {
+			return nil, err
+		}
 		written, err = insertSources(ctx, tx, userID, others)
 		if err != nil {
 			return nil, err
@@ -258,6 +290,12 @@ func (l *Linker) link(ctx context.Context, signerID string, sources []Source) (*
 	cluster, err := NewStore(tx).ListSources(ctx, userID)
 	if err != nil {
 		return nil, err
+	}
+	// Checked after the insert because ON CONFLICT DO NOTHING decides how many
+	// rows are new. Returning here rolls the batch back. A call that wrote
+	// nothing is never rejected, so a user at the cap can still re-link.
+	if len(written) > 0 && len(cluster) > MaxSourcesPerUser {
+		return nil, fmt.Errorf("%w: %d sources, max %d", ErrClusterFull, len(cluster), MaxSourcesPerUser)
 	}
 
 	if err = tx.Commit(ctx); err != nil {
@@ -329,11 +367,28 @@ func createCluster(ctx context.Context, tx pgx.Tx, signerID, signerKind string, 
 	if err != nil {
 		return uuid.Nil, "", nil, false, fmt.Errorf("re-resolving signer %s after losing its insert: %w", signerID, err)
 	}
+	// Joining an existing user now, so take its row lock like the resolved path.
+	if err = lockUser(ctx, tx, userID); err != nil {
+		return uuid.Nil, "", nil, false, err
+	}
 	written, err = insertSources(ctx, tx, userID, others)
 	if err != nil {
 		return uuid.Nil, "", nil, false, err
 	}
 	return userID, canonical, written, false, nil
+}
+
+// lockUser locks the users row until the transaction ends, so that every link
+// adding sources to one user runs its insert and its MaxSourcesPerUser check
+// one at a time. FOR NO KEY UPDATE conflicts with itself but not with the FOR
+// KEY SHARE lock the user_sources foreign key takes, so it serializes linkers
+// without blocking anything else that references the row. The wait is bounded
+// by the transaction's lock_timeout.
+func lockUser(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, userID); err != nil {
+		return fmt.Errorf("locking user %s: %w", userID, err)
+	}
+	return nil
 }
 
 // usersCanonicalSourceIDKey is the UNIQUE constraint on users.canonical_source_id.

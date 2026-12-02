@@ -341,6 +341,25 @@ func TestUserLink_Metrics(t *testing.T) {
 	assert.Equal(t, float64(1), sources(metrics.LinkSourceConflict), "unchanged by rejections")
 }
 
+func TestUserLink_ClusterFullIs409(t *testing.T) {
+	iat := time.Unix(1700000000, 0)
+	P, K := newLinkKey(t), newLinkKey(t)
+	m := metrics.NewUserLink(prometheus.NewRegistry())
+	linker := &fakeLinker{err: fmt.Errorf("%w: 257 sources, max 256", users.ErrClusterFull)}
+
+	_, err := doLinkWithMetrics(t, linker, m, P.id, iat, UserLinkRequest{Sources: []UserLinkSource{
+		P.consent(auth.SourceKindPhrase, P.id, iat),
+		K.consent(auth.SourceKindSecretKey, P.id, iat),
+	}})
+	require.Error(t, err)
+	assert.Equal(t, http.StatusConflict, statusOf(t, err))
+	assert.Contains(t, err.Error(), fmt.Sprint(users.MaxSourcesPerUser), "the client is told the cap")
+
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.SourcesTotal.WithLabelValues(metrics.LinkSourceOverCap)), "every submitted source is counted")
+	assert.Equal(t, float64(0), testutil.ToFloat64(m.SourcesTotal.WithLabelValues(metrics.LinkSourceWritten)))
+	assert.Equal(t, float64(0), testutil.ToFloat64(m.UsersCreatedTotal))
+}
+
 func TestUserLink_DeadlineIs504AndCancelIs503(t *testing.T) {
 	iat := time.Unix(1700000000, 0)
 	P := newLinkKey(t)

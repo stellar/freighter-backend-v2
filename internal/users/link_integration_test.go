@@ -534,4 +534,125 @@ func TestLink_Postgres(t *testing.T) {
 		assert.Empty(t, res.Conflicts)
 		assert.Equal(t, fmt.Sprint(MaxLinkSources), fmt.Sprint(len(d.clusterIDs(res.UserID))))
 	})
+
+	t.Run("source cap", func(t *testing.T) {
+		// fill builds a cluster of exactly n sources through Link, in batches of
+		// at most MaxLinkSources signed by the root, and returns the root id, the
+		// users.id and every member id (root first).
+		fill := func(t *testing.T, n int) (string, uuid.UUID, []string) {
+			t.Helper()
+			root := newID(t)
+			members := []string{root}
+			var user uuid.UUID
+			for first := true; first || len(members) < n; first = false {
+				batch := []Source{phrase(root)}
+				for len(batch) < MaxLinkSources && len(members) < n {
+					id := newID(t)
+					batch = append(batch, secretKey(id))
+					members = append(members, id)
+				}
+				res, err := linker.Link(ctx, root, batch)
+				require.NoError(t, err)
+				user = res.UserID
+			}
+			require.Len(t, d.clusterIDs(user), n)
+			return root, user, members
+		}
+
+		t.Run("a cluster fills to exactly MaxSourcesPerUser, then one more source is rejected and not written", func(t *testing.T) {
+			root, user, _ := fill(t, MaxSourcesPerUser)
+
+			extra := newID(t)
+			res, err := linker.Link(ctx, root, []Source{phrase(root), secretKey(extra)})
+			require.ErrorIs(t, err, ErrClusterFull)
+			assert.Nil(t, res)
+			assert.False(t, d.hasRow(extra))
+			assert.Len(t, d.clusterIDs(user), MaxSourcesPerUser)
+		})
+
+		t.Run("a batch that straddles the cap is rejected whole, and the part that fits links on its own", func(t *testing.T) {
+			root, user, members := fill(t, MaxSourcesPerUser-1)
+
+			fits, over := newID(t), newID(t)
+			_, err := linker.Link(ctx, root, []Source{phrase(root), secretKey(members[1]), secretKey(fits), secretKey(over)})
+			require.ErrorIs(t, err, ErrClusterFull)
+			assert.False(t, d.hasRow(fits), "nothing from a rejected batch is written")
+			assert.False(t, d.hasRow(over))
+			assert.Len(t, d.clusterIDs(user), MaxSourcesPerUser-1)
+
+			res, err := linker.Link(ctx, root, []Source{phrase(root), secretKey(fits)})
+			require.NoError(t, err)
+			assert.Equal(t, 1, res.Written)
+			assert.Len(t, res.Sources, MaxSourcesPerUser)
+		})
+
+		t.Run("a user at the cap can still re-link sources it already holds", func(t *testing.T) {
+			root, user, members := fill(t, MaxSourcesPerUser)
+
+			batch := []Source{phrase(root)}
+			for _, id := range members[1:MaxLinkSources] {
+				batch = append(batch, secretKey(id))
+			}
+			res, err := linker.Link(ctx, root, batch)
+			require.NoError(t, err)
+			assert.Equal(t, user, res.UserID)
+			assert.Zero(t, res.Written)
+			assert.Len(t, res.Sources, MaxSourcesPerUser)
+
+			// Signed by a non-root member, too.
+			res, err = linker.Link(ctx, members[1], []Source{secretKey(members[1])})
+			require.NoError(t, err)
+			assert.Equal(t, user, res.UserID)
+			assert.Len(t, res.Sources, MaxSourcesPerUser)
+		})
+
+		t.Run("a foreign source at the cap is a conflict, not a cap rejection", func(t *testing.T) {
+			root, user, _ := fill(t, MaxSourcesPerUser)
+			F := newID(t)
+			seed(t, secretKey(F))
+
+			res, err := linker.Link(ctx, root, []Source{phrase(root), secretKey(F)})
+			require.NoError(t, err)
+			assert.Equal(t, []string{F}, res.Conflicts)
+			assert.Len(t, d.clusterIDs(user), MaxSourcesPerUser)
+		})
+
+		t.Run("a link waits for another member's in-flight link and then counts its rows: the last slot goes to one of them", func(t *testing.T) {
+			root, user, _ := fill(t, MaxSourcesPerUser-1)
+
+			// Stand in for another member's link that is mid-transaction: it holds
+			// the users row lock and has written the row that fills the cluster,
+			// but has not committed. Without the row lock the link below would not
+			// see that row, would count MaxSourcesPerUser and commit, and the
+			// cluster would end one over the cap.
+			theirs := newID(t)
+			holder, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer holder.Rollback(ctx) //nolint:errcheck // committed below; no-op after
+			_, err = holder.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, user)
+			require.NoError(t, err)
+			_, err = holder.Exec(ctx, `INSERT INTO user_sources (source_id, user_id, kind) VALUES ($1, $2, $3)`,
+				theirs, user, auth.SourceKindSecretKey)
+			require.NoError(t, err)
+
+			ours := newID(t)
+			done := make(chan error, 1)
+			go func() {
+				_, linkErr := linker.Link(ctx, root, []Source{phrase(root), secretKey(ours)})
+				done <- linkErr
+			}()
+
+			select {
+			case linkErr := <-done:
+				t.Fatalf("link returned while the users row was locked (err: %v)", linkErr)
+			case <-time.After(500 * time.Millisecond):
+			}
+
+			require.NoError(t, holder.Commit(ctx))
+			require.ErrorIs(t, <-done, ErrClusterFull)
+			assert.True(t, d.hasRow(theirs))
+			assert.False(t, d.hasRow(ours))
+			assert.Len(t, d.clusterIDs(user), MaxSourcesPerUser)
+		})
+	})
 }

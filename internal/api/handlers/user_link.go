@@ -104,6 +104,8 @@ type UserLinkedSource struct {
 //     behind auth.Required).
 //   - 403: a consent that does not verify: forged, signed by another key, or
 //     bound to a different signer, kind, or issue time than this request's.
+//   - 409: the request would take the caller's user past
+//     users.MaxSourcesPerUser. Nothing is written.
 //   - 503: the database is disabled (checked before the body is read, so it
 //     takes precedence over any 400 or 403), or the request was canceled.
 //   - 504: LinkRequestTimeout passed (pool acquisition plus the whole
@@ -156,6 +158,12 @@ func (h *UserLinkHandler) Link(w http.ResponseWriter, r *http.Request) error {
 			return httperror.GatewayTimeout("linking sources timed out", err)
 		case errors.Is(err, context.Canceled):
 			return httperror.ServiceUnavailable("request canceled", err)
+		case errors.Is(err, users.ErrClusterFull):
+			// No real wallet gets here, so a hit is either abuse or a cap that is
+			// too low; the metric and the log line are how either one is seen.
+			logger.WarnWithContext(ctx, "link rejected: user is at the source cap", "error", err)
+			metrics.RecordUserLinkSources(h.metrics, metrics.LinkSourceOverCap, len(sources))
+			return httperror.Conflict(fmt.Sprintf("user cannot hold more than %d sources", users.MaxSourcesPerUser), err)
 		default:
 			logger.ErrorWithContext(ctx, "linking sources failed", "error", err)
 			return httperror.InternalServerError("An unexpected error occurred", err)

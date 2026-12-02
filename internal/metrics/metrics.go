@@ -170,6 +170,7 @@ func RecordAuth(a *Auth, result, reason, client string) {
 const (
 	LinkSourceWritten  = "written"  // a user_sources row this call inserted
 	LinkSourceConflict = "conflict" // a submitted id that belongs to another user, left untouched
+	LinkSourceOverCap  = "over_cap" // a source in a request rejected for passing users.MaxSourcesPerUser; none were written
 )
 
 // UserLink holds metrics for POST /api/v1/user/link, the only write to the
@@ -184,11 +185,12 @@ type UserLink struct {
 	// creates one user, once. Resolved requests are the 200s minus this.
 	UsersCreatedTotal prometheus.Counter
 	// SourcesTotal counts submitted sources by what happened to them. Only the
-	// two outcomes that carry a signal are counted: rows written (the
-	// amplification of one request into permanent storage) and conflicts (a
-	// caller presenting sources another user owns). Sources already in the
-	// caller's cluster are not counted.
-	//   outcome: "written" | "conflict"
+	// outcomes that carry a signal are counted: rows written (the
+	// amplification of one request into permanent storage), conflicts (a
+	// caller presenting sources another user owns), and sources in a request
+	// rejected at the per-user cap (abuse, or a cap set too low). Sources
+	// already in the caller's cluster are not counted.
+	//   outcome: "written" | "conflict" | "over_cap"
 	SourcesTotal *prometheus.CounterVec
 }
 
@@ -201,7 +203,7 @@ func NewUserLink(reg prometheus.Registerer) *UserLink {
 		}),
 		SourcesTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "freighter_user_link_sources_total",
-			Help: "Total number of sources submitted to POST /api/v1/user/link, by outcome (written: a new user_sources row; conflict: owned by another user, left untouched).",
+			Help: "Total number of sources submitted to POST /api/v1/user/link, by outcome (written: a new user_sources row; conflict: owned by another user, left untouched; over_cap: in a request rejected at the per-user source cap).",
 		}, []string{"outcome"}),
 	}
 	reg.MustRegister(m.UsersCreatedTotal, m.SourcesTotal)

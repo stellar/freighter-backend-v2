@@ -101,9 +101,11 @@ func TestNewUserLink_MetricCountAndNames(t *testing.T) {
 	RecordUserLinkUserCreated(m)
 	RecordUserLinkSources(m, LinkSourceWritten, 3)
 	RecordUserLinkSources(m, LinkSourceConflict, 0) // non-positive records nothing
+	RecordUserLinkSources(m, LinkSourceOverCap, 5)
 
-	// 2 metric families: users_created_total, sources_total
-	assert.Equal(t, 2, testutil.CollectAndCount(reg))
+	// 3 series across 2 metric families: users_created_total, and sources_total
+	// with the two outcome labels recorded above (written, over_cap).
+	assert.Equal(t, 3, testutil.CollectAndCount(reg))
 
 	// Pin the wire names: runbooks and alerts reference these strings.
 	families, err := reg.Gather()
@@ -122,6 +124,7 @@ func TestNewUserLink_MetricCountAndNames(t *testing.T) {
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.UsersCreatedTotal))
 	assert.Equal(t, float64(3), testutil.ToFloat64(m.SourcesTotal.WithLabelValues(LinkSourceWritten)))
 	assert.Equal(t, float64(0), testutil.ToFloat64(m.SourcesTotal.WithLabelValues(LinkSourceConflict)))
+	assert.Equal(t, float64(5), testutil.ToFloat64(m.SourcesTotal.WithLabelValues(LinkSourceOverCap)))
 
 	// Nil-safe, like RecordAuth.
 	RecordUserLinkUserCreated(nil)
