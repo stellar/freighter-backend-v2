@@ -4,15 +4,19 @@ package types
 
 import "fmt"
 
-// Codes wallet-backend returns for a transaction it cannot preview.
+// Codes for a transaction or auth entry that cannot be previewed.
 const (
 	SimulationCodeInvalidTransactionXDR  = "INVALID_TRANSACTION_XDR"
 	SimulationCodeUnsupportedTransaction = "UNSUPPORTED_TRANSACTION"
 	SimulationCodeSimulationFailed       = "SIMULATION_FAILED"
+	// The entry cannot be read, or is for another network or address.
+	SimulationCodeInvalidAuthEntryXDR = "INVALID_AUTH_ENTRY_XDR"
+	// The call needs an authorization from the account that the entry lacks.
+	SimulationCodeAuthEntryInsufficient = "AUTH_ENTRY_INSUFFICIENT"
 )
 
-// SimulationRejectedError reports a transaction wallet-backend could not
-// preview. It is a normal client outcome, not an upstream failure.
+// SimulationRejectedError reports a transaction or auth entry that could not
+// be previewed. It is a normal client outcome, not an upstream failure.
 type SimulationRejectedError struct {
 	Code    string
 	Message string
@@ -22,12 +26,50 @@ func (e *SimulationRejectedError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
-// SimulatedStateChanges is the preview of an unsubmitted transaction.
+// TransactionPreview is the preview of an unsubmitted transaction.
 // StateChanges and Tokens are always non-nil.
-type SimulatedStateChanges struct {
+type TransactionPreview struct {
 	LatestLedger uint32                 `json:"latest_ledger"`
 	StateChanges []SimulatedStateChange `json:"state_changes"`
 	Tokens       []SimulatedToken       `json:"tokens"`
+}
+
+// AuthEntryPreview is the preview of the call an auth entry allows.
+// CallsNotPreviewed lists the calls the entry allows that the simulation did
+// not use. It is always non-nil.
+type AuthEntryPreview struct {
+	TransactionPreview
+	CallsNotPreviewed []CallNotPreviewed `json:"calls_not_previewed"`
+}
+
+// CallNotPreviewed is one call in an auth entry's tree. Path is its position:
+// empty for the root, then the index of each sub-call on the way down.
+// ContractID and Function are empty for a contract creation.
+type CallNotPreviewed struct {
+	ContractID string      `json:"contract_id,omitempty"`
+	Function   string      `json:"function,omitempty"`
+	Path       []int       `json:"path"`
+	Effect     *CallEffect `json:"effect,omitempty"`
+}
+
+// Values of CallEffect.Type.
+const (
+	CallEffectTransfer       = "TRANSFER"
+	CallEffectApprove        = "APPROVE"
+	CallEffectBurn           = "BURN"
+	CallEffectCreateContract = "CREATE_CONTRACT"
+)
+
+// CallEffect is what a call would do, read from its arguments. Amount is in
+// the token's smallest unit.
+type CallEffect struct {
+	Type             string  `json:"type"`
+	TokenID          string  `json:"token_id,omitempty"`
+	From             string  `json:"from,omitempty"`
+	To               string  `json:"to,omitempty"`
+	Spender          string  `json:"spender,omitempty"`
+	Amount           string  `json:"amount,omitempty"`
+	ExpirationLedger *uint32 `json:"expiration_ledger,omitempty"`
 }
 
 // SimulatedToken is display metadata for a token the state changes reference.

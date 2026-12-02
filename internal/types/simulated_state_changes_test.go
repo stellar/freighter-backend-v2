@@ -15,7 +15,7 @@ func TestSimulatedStateChanges_JSONWireContract(t *testing.T) {
 	t.Parallel()
 	opIndex := int32(0)
 	code, issuer := "USDC", "GISSUER"
-	result := types.SimulatedStateChanges{
+	result := types.TransactionPreview{
 		LatestLedger: 123,
 		StateChanges: []types.SimulatedStateChange{
 			&types.SimulatedBalanceChange{

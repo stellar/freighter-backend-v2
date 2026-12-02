@@ -136,14 +136,14 @@ func TestMapSimulatedStateChange_AllVariants(t *testing.T) {
 	}
 }
 
-func TestMapSimulatedStateChanges_Envelope(t *testing.T) {
+func TestMapTransactionPreview_Envelope(t *testing.T) {
 	t.Parallel()
 	code := "USDC"
 
 	t.Run("copies ledger, state changes and tokens", func(t *testing.T) {
 		t.Parallel()
 		opIndex := int32(0)
-		got := mapSimulatedStateChanges(&wbtypes.SimulatedStateChanges{
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{
 			LatestLedger: 7,
 			StateChanges: []wbtypes.SimulatedStateChangeNode{
 				&wbtypes.SimulatedBalanceChange{BaseSimulatedStateChangeFields: wbtypes.BaseSimulatedStateChangeFields{AccountAddress: "GFEE"}, TokenID: "CXLM", Amount: "100"},
@@ -163,7 +163,7 @@ func TestMapSimulatedStateChanges_Envelope(t *testing.T) {
 
 	t.Run("a result with only the fee row maps to no state changes", func(t *testing.T) {
 		t.Parallel()
-		got := mapSimulatedStateChanges(&wbtypes.SimulatedStateChanges{
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{
 			StateChanges: []wbtypes.SimulatedStateChangeNode{
 				&wbtypes.SimulatedBalanceChange{BaseSimulatedStateChangeFields: wbtypes.BaseSimulatedStateChangeFields{AccountAddress: "GFEE"}, TokenID: "CXLM", Amount: "100"},
 			},
@@ -182,7 +182,7 @@ func TestMapSimulatedStateChanges_Envelope(t *testing.T) {
 				TokenID:                        tokenID, Amount: "1",
 			}
 		}
-		got := mapSimulatedStateChanges(&wbtypes.SimulatedStateChanges{
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{
 			StateChanges: []wbtypes.SimulatedStateChangeNode{
 				row("GSIGNER", "CUSDC"),
 				row("CPOOL", "CUSDC"),
@@ -205,7 +205,7 @@ func TestMapSimulatedStateChanges_Envelope(t *testing.T) {
 		t.Parallel()
 		opIndex := int32(0)
 		eurc := "CEURC"
-		got := mapSimulatedStateChanges(&wbtypes.SimulatedStateChanges{
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{
 			StateChanges: []wbtypes.SimulatedStateChangeNode{
 				&wbtypes.SimulatedTrustlineAddedChange{
 					BaseSimulatedStateChangeFields: wbtypes.BaseSimulatedStateChangeFields{AccountAddress: "GSIGNER", OperationIndex: &opIndex},
@@ -220,7 +220,7 @@ func TestMapSimulatedStateChanges_Envelope(t *testing.T) {
 
 	t.Run("empty result encodes as empty slices, not nil", func(t *testing.T) {
 		t.Parallel()
-		got := mapSimulatedStateChanges(&wbtypes.SimulatedStateChanges{}, "GSIGNER")
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{}, "GSIGNER")
 		assert.NotNil(t, got.StateChanges)
 		assert.Empty(t, got.StateChanges)
 		assert.NotNil(t, got.Tokens)
