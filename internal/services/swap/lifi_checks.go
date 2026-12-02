@@ -135,7 +135,7 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 		if amount, ok := scI128(a[1]); !ok || amount.Cmp(want.Amount) != 0 {
 			return checkFailed("args amount in")
 		}
-		if !validXoxnoStrategy(a[2], want.FromContract, want.ToContract) {
+		if decodeXoxnoStrategy(a[2], want.FromContract, want.ToContract) == nil {
 			return checkFailed("xoxno strategy")
 		}
 		return nil
@@ -302,29 +302,3 @@ func transferAmount(fn xdr.InvokeContractArgs, from, to string) (*big.Int, bool)
 
 // LI.FI enforces the reviewed minimum. XOXNO validates and executes its own
 // instruction stream. Read only the strategy header and the referenced fields.
-func validXoxnoStrategy(value xdr.ScVal, from, to string) bool {
-	payload, ok := value.GetBytes()
-	var strategy xdr.ScVal
-	if !ok || from == "" || to == "" || from == to || xdr.SafeUnmarshal(payload, &strategy) != nil {
-		return false
-	}
-	opsVal, _ := scField(strategy, "ops")
-	ops, _ := opsVal.GetBytes()
-	const headerLen = 10
-	if len(ops) < headerLen || (ops[0] != 1 && ops[0] != 2) {
-		return false
-	}
-	count, weights := int(ops[8]), int(ops[9])
-	if count == 0 || count > 48 || weights > 32 || len(ops) != headerLen+5*count+3*weights {
-		return false
-	}
-	assetsVal, _ := scField(strategy, "assets")
-	amountsVal, _ := scField(strategy, "amounts")
-	assets, amounts := scVec(assetsVal), scVec(amountsVal)
-	input, output, minimum := int(ops[1]), int(ops[2]), int(ops[3])
-	if input >= len(assets) || output >= len(assets) || minimum >= len(amounts) {
-		return false
-	}
-	minOut, ok := scI128(amounts[minimum])
-	return ok && minOut.Sign() > 0 && scAddr(assets[input]) == from && scAddr(assets[output]) == to
-}

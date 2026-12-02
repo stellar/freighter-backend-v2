@@ -61,7 +61,8 @@ func TestLifiXoxnoQuoteAndBuild(t *testing.T) {
 	assert.Equal(t, "lifi", route.Source)
 	assert.Equal(t, "1.2108454", route.ToAmount)
 	assert.Equal(t, []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{
-		Venue: "XOXNO", From: "XLM", To: "USDC:" + usdcIssuer,
+		Venue: "Phoenix", From: "XLM", To: "USDC:" + usdcIssuer,
+		Pool: "CBHCRSVX3ZZ7EGTSYMKPEFGZNWRVCSESQR3UABET4MIW52N4EVU6BIZX",
 	}}}}, route.Paths)
 
 	request := lifiBuildReq(t, env)
@@ -71,6 +72,55 @@ func TestLifiXoxnoQuoteAndBuild(t *testing.T) {
 	request.MinOut = "1.2047912"
 	_, err = source.BuildTx(context.Background(), request)
 	assert.ErrorIs(t, err, ErrQuoteMoved)
+}
+
+func TestLifiXoxnoSplitQuote(t *testing.T) {
+	env := xoxnoTestEnvelope(t)
+	from := contractIDOf(t, "XLM")
+	args := scVec(mustField(t, swapParams(&env), "args"))
+	pool1, pool2 := lifiAggregator, xoxnoTestRouter
+	strategy := mapVal(
+		"amounts", vecVal(i128Val(12047911)),
+		"assets", vecVal(addrVal(t, from), addrVal(t, usdcContract), addrVal(t, pool1), addrVal(t, pool2)),
+		"ops", bytesVal([]byte{
+			1, 0, 1, 0, 0, 0, 0, 3, 2, 1, // forward swap with two ops and one weight
+			1, 128, 2, 0, 1, // Aquarius, 600,000 ppm of the input
+			7, 0, 3, 0, 1, // Curve, remaining input
+			0x09, 0x27, 0xc0,
+		}),
+	)
+	payload, err := strategy.MarshalBinary()
+	require.NoError(t, err)
+	args[2] = bytesVal(payload)
+	childByFn(t, &env, "execute_strategy").Function.ContractFn.Args[2] = args[2]
+	syncRoot(&env)
+	encoded, err := xdr.MarshalBase64(env)
+	require.NoError(t, err)
+
+	for _, secondInput := range []string{"39804240", "39804241"} {
+		body := fmt.Appendf(nil, `{
+			"action":{"fromAmount":"100000000"},
+			"estimate":{"toAmount":"12108454","feeCosts":[{"amount":"489400","included":true,"token":{"address":%q}}]},
+			"includedSteps":[{"estimate":{"hops":[
+				{"path":0,"pool":%q,"fromToken":{"address":%q},"toToken":{"address":%q},"fromAmount":"59706360","toAmount":"7000000"},
+				{"path":1,"pool":%q,"fromToken":{"address":%q},"toToken":{"address":%q},"fromAmount":%q,"toAmount":"5108454"}
+			]}}],
+			"transactionRequest":{"data":%q}
+		}`, from, pool1, from, usdcContract, pool2, from, usdcContract, secondInput, encoded)
+		source := lifiBuildSource(t, env, http.StatusOK, body)
+		route, err := source.Quote(t.Context(), lifiReq("10"))
+		require.NoError(t, err)
+		require.Len(t, route.Paths, 2)
+		assert.Equal(t, "0.6", route.Paths[0].Share)
+		assert.Equal(t, "0.4", route.Paths[1].Share)
+		assert.Equal(t, "Aquarius", route.Paths[0].Hops[0].Venue)
+		assert.Equal(t, "Curve", route.Paths[1].Hops[0].Venue)
+		wantAmounts := [][]string{{"0.7"}, {"0.5108454"}}
+		if secondInput != "39804240" {
+			wantAmounts = [][]string{{""}, {""}}
+		}
+		assert.Equal(t, wantAmounts, hopAmounts(route.Paths))
+	}
 }
 
 func TestLifiXoxnoBuildRejectsIncorrectParamsAndAuth(t *testing.T) {

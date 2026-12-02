@@ -75,12 +75,9 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 
 var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
 
-// lifiPaths shows XOXNO as the aggregator and expands Soroswap's distribution.
-// An unreadable Soroswap hop is counted and falls back to a direct Soroswap path.
+// lifiPaths expands Soroswap's distribution. An unreadable hop is counted and
+// falls back to a direct Soroswap path.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
-	if call != nil && call.Interface == lifiXoxnoInterface {
-		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "XOXNO", From: from.ID, To: to.ID}}}}, nil
-	}
 	fallback := func(venue string) ([]types.SwapPath, []*big.Int) {
 		metrics.RecordSwapUnknownHop(m, venue)
 		return []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: from.ID, To: to.ID}}}}, nil

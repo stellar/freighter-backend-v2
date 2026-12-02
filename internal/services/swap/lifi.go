@@ -171,6 +171,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 		return nil, fmt.Errorf("lifi: bad toAmount %q", q.Estimate.ToAmount)
 	}
 	fees := make([]types.SwapFee, 0, len(q.Estimate.FeeCosts))
+	pathInput := new(big.Int).Set(raw)
 	for _, fc := range q.Estimate.FeeCosts {
 		amt, ok := new(big.Int).SetString(fc.Amount, 10)
 		if !ok {
@@ -179,13 +180,22 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 		if amt.Sign() < 0 || fc.Token.Address != fromContract {
 			return nil, fmt.Errorf("lifi: fee %q is negative or not in the from token", fc.Name)
 		}
+		if fc.Included {
+			pathInput.Sub(pathInput, amt)
+		}
 		name := fc.Name
 		if n, ok := lifiFeeNames[name]; ok {
 			name = n
 		}
 		fees = append(fees, types.SwapFee{Name: name, Amount: FormatUnits(amt, fromDecimals), Asset: req.FromAsset})
 	}
-	paths, amounts := lifiPaths(call, from, to, fromContract, toContract, s.m)
+	var paths []types.SwapPath
+	var amounts []*big.Int
+	if call.Interface == lifiXoxnoInterface {
+		paths, amounts = lifiXoxnoPaths(call, from, to, fromContract, toContract, pathInput)
+	} else {
+		paths, amounts = lifiPaths(call, from, to, fromContract, toContract, s.m)
+	}
 	// BuildTx refuses this envelope too, so the route could never build.
 	if env.V1 == nil || env.V1.Tx.Ext.SorobanData == nil || env.V1.Tx.Ext.SorobanData.ResourceFee < 0 {
 		return nil, fmt.Errorf("lifi: transaction has no usable resource fee")

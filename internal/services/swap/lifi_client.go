@@ -52,9 +52,10 @@ type LifiQuote struct {
 		ToAmount    string `json:"toAmount"`
 		ToAmountMin string `json:"toAmountMin"`
 		FeeCosts    []struct {
-			Name   string `json:"name"`
-			Amount string `json:"amount"`
-			Token  struct {
+			Name     string `json:"name"`
+			Amount   string `json:"amount"`
+			Included bool   `json:"included"`
+			Token    struct {
 				Address string `json:"address"`
 			} `json:"token"`
 		} `json:"feeCosts"`
