@@ -18,6 +18,7 @@ import (
 
 // authEntrySimulationSource is the source account of the built transaction.
 // It is never the signer, so the signer's auth is recorded as its own entry.
+// Simulation does not need the source account to exist.
 const authEntrySimulationSource = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
 
 // Reasons an auth entry cannot be turned into a transaction.
