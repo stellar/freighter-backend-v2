@@ -64,11 +64,15 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	return &lifiCall{Swap: *ic, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
 }
 
+// lifiVenues maps the aggregator's venue symbols to display names. A symbol
+// not listed is displayed as is.
 var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
 
-// lifiPaths turns the call's distribution into display paths. Any entry it
-// cannot read collapses the whole result to one direct Soroswap path, so the
-// route is still shown; the unreadable venue is counted.
+// lifiPaths turns the call's distribution into display paths. An entry with a
+// venue the parser does not know becomes one pool-less hop under that venue's
+// own name, so its share and the other entries' detail survive; the venue is
+// counted. An entry that cannot be read at all collapses the whole result to
+// one direct Soroswap path, so the route is still shown.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
 	fallback := func(venue string) ([]types.SwapPath, []*big.Int) {
 		metrics.RecordSwapUnknownHop(m, venue)
@@ -94,12 +98,27 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 		if len(hopVals) == 0 {
 			return fallback("")
 		}
+		unknown := ""
 		for _, hv := range hopVals {
 			hop := scVec(hv)
 			if len(hop) != 2 {
 				return fallback("")
 			}
 			venue := scSym(hop[0])
+			if venue == "" {
+				return fallback("")
+			}
+			if _, known := lifiVenues[venue]; !known {
+				// Only a symbol (32 bytes at most) is passed through to the client.
+				if _, isSym := hop[0].GetSym(); !isSym {
+					return fallback(venue)
+				}
+				metrics.RecordSwapUnknownHop(m, venue)
+				if unknown == "" {
+					unknown = venue
+				}
+				continue
+			}
 			hops, ok := readHop(venue, hop[1])
 			if !ok {
 				return fallback(venue)
@@ -108,6 +127,11 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 				h.From, h.To = label(h.From), label(h.To)
 				paths[i].Hops = append(paths[i].Hops, h)
 			}
+		}
+		if unknown != "" {
+			// The unknown hop's tokens are not decoded, so the entry is shown
+			// as one hop rather than a chain with a gap in it.
+			paths[i].Hops = []types.SwapHop{{Venue: unknown, From: from.ID, To: to.ID}}
 		}
 		amounts[i] = amt
 		total.Add(total, amt)

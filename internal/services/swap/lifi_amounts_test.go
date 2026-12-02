@@ -235,3 +235,34 @@ func TestLifiHopAmountsEmptyPathIsMismatch(t *testing.T) {
 	assert.Nil(t, raw)
 	assert.Equal(t, "mismatch", result)
 }
+
+// editTx rewrites the fixture's transaction through edit.
+func editTx(t *testing.T, edit func(env *xdr.TransactionEnvelope)) []byte {
+	t.Helper()
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(lifiFixture(t, hopsFixture), &raw))
+	txReq := raw["transactionRequest"].(map[string]any)
+	var env xdr.TransactionEnvelope
+	require.NoError(t, xdr.SafeUnmarshalBase64(txReq["data"].(string), &env))
+	edit(&env)
+	b64, err := xdr.MarshalBase64(env)
+	require.NoError(t, err)
+	txReq["data"] = b64
+	body, err := json.Marshal(raw)
+	require.NoError(t, err)
+	return body
+}
+
+// A route with an unknown venue is served without hop amounts: the
+// pass-through hop has no pool to match the estimate against.
+func TestLifiHopAmountsWithheldForUnknownVenue(t *testing.T) {
+	body := editTx(t, func(env *xdr.TransactionEnvelope) { setVenueSym(t, env, 1, 1, "Mystery") })
+	rt, m := hopsQuote(t, body, true)
+	require.Len(t, rt.Paths, 2)
+	assert.Equal(t, "Aquarius", rt.Paths[0].Hops[0].Venue)
+	assert.NotEmpty(t, rt.Paths[0].Hops[0].Pool)
+	assert.Equal(t, []types.SwapHop{{Venue: "Mystery", From: "XLM", To: eurcContract}}, rt.Paths[1].Hops)
+	assert.Equal(t, [][]string{{""}, {""}}, hopAmounts(rt.Paths))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("mismatch")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+}

@@ -205,25 +205,66 @@ func TestLifiRouteAquaMultiStep(t *testing.T) {
 	}, paths[0].Hops)
 }
 
-func TestLifiRouteUnknownVenueFallsBack(t *testing.T) {
-	env, _ := fixtureEnvelope(t, "lifi_quote_xlm_usdc_trust.json")
-	mod := cloneEnvelope(t, env)
-	call, err := decodeLifiCall(mod)
+// setVenueSym renames the venue symbol of one hop of env's distribution in place.
+func setVenueSym(t *testing.T, env *xdr.TransactionEnvelope, entry, hop int, name string) {
+	t.Helper()
+	call, err := decodeLifiCall(*env)
 	require.NoError(t, err)
-	hop0 := scVec(scVec(mustField(t, scVec(call.Args[5])[0], "hops"))[0])
-	*hop0[0].Sym = "Mystery"
+	hv := scVec(scVec(mustField(t, scVec(call.Args[5])[entry], "hops"))[hop])
+	*hv[0].Sym = xdr.ScSymbol(name)
+}
 
-	// Re-encode so the change goes through decodeLifiCall, not just the struct.
+// renameVenue is setVenueSym on a copy, re-encoded so the change goes
+// through decodeLifiCall.
+func renameVenue(t *testing.T, env xdr.TransactionEnvelope, entry, hop int, name string) *lifiCall {
+	t.Helper()
+	mod := cloneEnvelope(t, env)
+	setVenueSym(t, &mod, entry, hop, name)
 	b64, err := xdr.MarshalBase64(mod)
 	require.NoError(t, err)
 	var back xdr.TransactionEnvelope
 	require.NoError(t, xdr.SafeUnmarshalBase64(b64, &back))
-	call, err = decodeLifiCall(back)
+	call, err := decodeLifiCall(back)
 	require.NoError(t, err)
+	return call
+}
+
+// An unknown venue becomes one pool-less hop for its own entry, named as LI.FI
+// names it; the other entries keep their venues, pools and shares.
+func TestLifiRouteUnknownVenuePassesThrough(t *testing.T) {
+	env, _ := fixtureEnvelope(t, "lifi_quote_xlm_usdc_trust.json")
+	orig, rc := fixturePaths(t, "lifi_quote_xlm_usdc_trust.json", "USDC:"+usdcIssuer, nil)
+	require.Len(t, orig, 2)
+	require.Len(t, orig[1].Hops, 2, "entry 1 is Sushi then Soroswap")
 
 	m := metrics.NewSwap(prometheus.NewRegistry())
-	rc := xlmTo(t, "USDC:"+usdcIssuer)
-	paths, _ := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	call := renameVenue(t, env, 1, 0, "Mystery")
+	paths, amounts := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	require.Len(t, paths, 2)
+	require.Len(t, amounts, 2)
+	assert.Equal(t, orig[0], paths[0])
+	assert.Equal(t, orig[1].Share, paths[1].Share)
+	assert.Equal(t, []types.SwapHop{{Venue: "Mystery", From: "XLM", To: rc.to.ID}}, paths[1].Hops)
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+
+	// A venue in the metric's closed set is counted under its own name.
+	m = metrics.NewSwap(prometheus.NewRegistry())
+	paths, _ = lifiPaths(renameVenue(t, env, 0, 0, "Phoenix"), rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	require.Len(t, paths, 2)
+	assert.Equal(t, []types.SwapHop{{Venue: "Phoenix", From: "XLM", To: rc.to.ID}}, paths[0].Hops)
+	assert.Equal(t, orig[1], paths[1])
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("Phoenix")))
+
+	// A symbol is at most 32 bytes; an unknown venue written as a string, which
+	// has no such bound, is not passed through to the client.
+	m = metrics.NewSwap(prometheus.NewRegistry())
+	mod := cloneEnvelope(t, env)
+	call, err := decodeLifiCall(mod)
+	require.NoError(t, err)
+	hv := scVec(scVec(mustField(t, scVec(call.Args[5])[0], "hops"))[0])
+	str := xdr.ScString(strings.Repeat("x", 100))
+	hv[0] = xdr.ScVal{Type: xdr.ScValTypeScvString, Str: &str}
+	paths, _ = lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
 	assert.Equal(t, []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: "XLM", To: rc.to.ID}}}}, paths)
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
 }
