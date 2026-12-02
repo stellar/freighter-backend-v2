@@ -19,7 +19,7 @@ const (
 	xoxnoPPM       = 1_000_000
 )
 
-var xoxnoVenues = [8]string{"Soroswap", "Aquarius", "Phoenix", "SushiSwap", "CometDex", "", "", "Curve"}
+var xoxnoVenues = [8]string{"Soroswap", "Aquarius", "Phoenix", "SushiSwap", "Comet", "", "", "Curve"}
 
 type xoxnoStrategy struct {
 	version      byte
