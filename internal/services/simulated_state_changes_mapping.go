@@ -80,8 +80,9 @@ func simulatedTokenID(sc types.SimulatedStateChange) string {
 }
 
 // mapSimulatedStateChange dispatches an SDK simulated state change to the
-// matching freighter variant. Variant names match mapStateChange. The SDK
-// rejects unknown types, so the default branch only guards a future variant.
+// matching freighter variant. Variant names match mapStateChange. A type this
+// service does not know is returned as an "Unknown" row with the base fields,
+// so the preview still says something changes.
 func mapSimulatedStateChange(n wbtypes.SimulatedStateChangeNode) types.SimulatedStateChange {
 	base := types.SimulatedStateChangeBase{
 		Type:           string(n.GetCategory()),
@@ -148,6 +149,7 @@ func mapSimulatedStateChange(n wbtypes.SimulatedStateChangeNode) types.Simulated
 		base.Variant = "BalanceAuthorizationChange"
 		return &types.SimulatedBalanceAuthorizationChange{SimulatedStateChangeBase: base, TokenID: sc.TokenID, LiquidityPoolID: sc.LiquidityPoolID, Flags: enumStrings(sc.Flags)}
 	default:
+		base.Variant = types.SimulatedVariantUnknown
 		return &base
 	}
 }

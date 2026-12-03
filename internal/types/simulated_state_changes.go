@@ -87,6 +87,10 @@ type SimulatedToken struct {
 // state-change variant.
 type SimulatedStateChange interface{ isSimulatedStateChange() }
 
+// SimulatedVariantUnknown is the variant of a state change whose type this
+// service does not know. Such a row carries only the base fields.
+const SimulatedVariantUnknown = "Unknown"
+
 // SimulatedStateChangeBase holds the fields common to every simulated variant.
 // Variant uses the same names as the history endpoint ("BalanceChange", ...),
 // so clients share one switch. OperationIndex is the zero-based index of the
