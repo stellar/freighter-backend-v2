@@ -3,6 +3,7 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -173,6 +174,26 @@ func TestMapTransactionPreview_Envelope(t *testing.T) {
 		assert.Empty(t, got.StateChanges)
 	})
 
+	t.Run("a type this service does not know is an Unknown row with the base fields", func(t *testing.T) {
+		t.Parallel()
+		opIndex := int32(1)
+		got := mapTransactionPreview(&wbtypes.SimulatedStateChanges{
+			StateChanges: []wbtypes.SimulatedStateChangeNode{
+				&futureSimulatedChange{BaseSimulatedStateChangeFields: wbtypes.BaseSimulatedStateChangeFields{
+					Category: "BALANCE", Reason: "DEBIT", AccountAddress: "GSIGNER", OperationIndex: &opIndex,
+				}},
+			},
+		}, "GSIGNER")
+		require.Len(t, got.StateChanges, 1)
+		assert.Equal(t, &types.SimulatedStateChangeBase{
+			Variant: types.SimulatedVariantUnknown, Type: "BALANCE", Reason: "DEBIT", AccountAddress: "GSIGNER", OperationIndex: &opIndex,
+		}, got.StateChanges[0])
+
+		encoded, err := json.Marshal(got.StateChanges[0])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"variant": "Unknown", "type": "BALANCE", "reason": "DEBIT", "account_address": "GSIGNER", "operation_index": 1}`, string(encoded))
+	})
+
 	t.Run("sorts rows by operation and keeps their order within one", func(t *testing.T) {
 		t.Parallel()
 		row := func(opIndex int32, amount string) *wbtypes.SimulatedBalanceChange {
@@ -248,4 +269,10 @@ func TestMapTransactionPreview_Envelope(t *testing.T) {
 		assert.NotNil(t, got.Tokens)
 		assert.Empty(t, got.Tokens)
 	})
+}
+
+// futureSimulatedChange stands in for a state change type the mapper has no
+// case for.
+type futureSimulatedChange struct {
+	wbtypes.BaseSimulatedStateChangeFields
 }
