@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -83,8 +84,9 @@ func TestLoadVenueIconsKeepsGoodEntries(t *testing.T) {
 // Every hop whose venue is in the file carries that URL; the rest carry none.
 func TestLifiQuoteVenueIcons(t *testing.T) {
 	path := iconsFile(t, `{"Aquarius": "`+aquariusIcon+`", "Curve": "`+curveIcon+`"}`)
-	rt, _, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
+	rt, m, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
 	require.NoError(t, err)
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.VenueIconsLoad.WithLabelValues("loaded")))
 	require.Len(t, rt.Paths, 2)
 	require.Len(t, rt.Paths[0].Hops, 1)
 	require.Len(t, rt.Paths[1].Hops, 2)
@@ -122,34 +124,41 @@ func TestLifiQuoteVenueIconsReadPerQuote(t *testing.T) {
 	assert.Equal(t, aquariusIcon, rt.Paths[0].Hops[0].Icon)
 
 	require.NoError(t, os.Remove(path))
-	rt, _, err = hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
+	rt, m, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
 	require.NoError(t, err)
 	assert.Empty(t, rt.Paths[0].Hops[0].Icon)
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.VenueIconsLoad.WithLabelValues("missing")))
 }
 
 // A file with one bad entry still serves the good ones.
 func TestLifiQuoteVenueIconsWithBadEntry(t *testing.T) {
 	path := iconsFile(t, `{"Aquarius": "`+aquariusIcon+`", "Soroswap": "soroswap.png"}`)
-	rt, _, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
+	rt, m, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
 	require.NoError(t, err)
 	assert.Equal(t, aquariusIcon, rt.Paths[0].Hops[0].Icon)
 	assert.Empty(t, rt.Paths[1].Hops[1].Icon)
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.VenueIconsLoad.WithLabelValues("partial")))
 }
 
 // No path, a missing file and an unreadable file all quote without icons.
 func TestLifiQuoteNoIconsWithoutFile(t *testing.T) {
-	for name, path := range map[string]string{
-		"no path":      "",
-		"missing file": filepath.Join(t.TempDir(), "missing.json"),
-		"bad file":     iconsFile(t, `[]`),
+	for name, tc := range map[string]struct{ path, result string }{
+		"no path":      {"", ""},
+		"missing file": {filepath.Join(t.TempDir(), "missing.json"), "missing"},
+		"bad file":     {iconsFile(t, `[]`), "unreadable"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rt, _, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, path)
+			rt, m, err := hopsQuoteIcons(t, lifiFixture(t, hopsFixture), true, tc.path)
 			require.NoError(t, err)
 			for _, p := range rt.Paths {
 				for _, h := range p.Hops {
 					assert.Empty(t, h.Icon, h.Venue)
 				}
+			}
+			if tc.result == "" {
+				assert.Equal(t, 0, testutil.CollectAndCount(m.VenueIconsLoad))
+			} else {
+				assert.Equal(t, 1.0, testutil.ToFloat64(m.VenueIconsLoad.WithLabelValues(tc.result)))
 			}
 		})
 	}

@@ -65,7 +65,10 @@ a change to the `freighter-protocols-config` ConfigMap in `stellar/kube`
 (one key next to `protocols.json`, in each environment) with no restart.
 With LI.FI enabled, `serve` refuses to start on a file it cannot parse or
 that holds a bad entry; an absent file means no icons. A bad entry edited in
-after startup is logged on each quote and the other entries still serve. The PNG itself lives in `stellar/freighter-protocol-icons`.
+after startup is logged on each quote and the other entries still serve.
+Every read counts in `freighter_swap_venue_icons_load_total{result}`
+(`loaded`, `partial`, `missing`, `unreadable`), so `partial` or `unreadable`
+after a ConfigMap change is the alert that the change broke the file. The PNG itself lives in `stellar/freighter-protocol-icons`.
 
 A venue the parser does not decode is still shown, as one hop named as LI.FI
 names it, without a pool or hop amounts.

@@ -176,7 +176,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 		fees = append(fees, types.SwapFee{Name: name, Amount: FormatUnits(amt, fromDecimals), Asset: req.FromAsset})
 	}
 	paths, amounts := lifiPaths(call, from, to, fromContract, toContract, s.m)
-	setVenueIcons(paths, venueIcons(s.cfg.VenueIconsPath))
+	setVenueIcons(paths, venueIcons(s.cfg.VenueIconsPath, s.m))
 	// BuildTx refuses this envelope too, so the route could never build.
 	if env.V1 == nil || env.V1.Tx.Ext.SorobanData == nil || env.V1.Tx.Ext.SorobanData.ResourceFee < 0 {
 		return nil, fmt.Errorf("lifi: transaction has no usable resource fee")

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/stellar/freighter-backend-v2/internal/logger"
+	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
 )
 
@@ -49,14 +50,23 @@ func LoadVenueIcons(path string) (map[string]string, error) {
 // venueIcons reads the file on every quote, like protocols.json, so a
 // ConfigMap change applies without a restart. No file means no icons; a
 // bad one is logged, since serve checked it at startup, and whatever it
-// still holds is served.
-func venueIcons(path string) map[string]string {
+// still holds is served. Each read is counted so a bad file can alert.
+func venueIcons(path string, m *metrics.Swap) map[string]string {
 	if path == "" {
 		return nil
 	}
 	icons, err := LoadVenueIcons(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		logger.Warn("swap: bad venue icons file, serving only its good entries", "error", err)
+	switch {
+	case err == nil:
+		metrics.RecordSwapVenueIconsLoad(m, "loaded")
+	case errors.Is(err, fs.ErrNotExist):
+		metrics.RecordSwapVenueIconsLoad(m, "missing")
+	case icons != nil:
+		metrics.RecordSwapVenueIconsLoad(m, "partial")
+		logger.Warn("swap: bad entries in venue icons file, serving the rest", "error", err)
+	default:
+		metrics.RecordSwapVenueIconsLoad(m, "unreadable")
+		logger.Warn("swap: venue icons file unreadable, serving no icons", "error", err)
 	}
 	return icons
 }
