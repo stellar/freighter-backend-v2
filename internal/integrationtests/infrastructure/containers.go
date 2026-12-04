@@ -5,6 +5,7 @@ package infrastructure
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -380,9 +381,10 @@ func createRPCContainer(ctx context.Context, testNetwork *testcontainers.DockerN
 	return &TestContainer{Container: container, MappedPortStr: "8000"}, nil
 }
 
-// createFreighterContainer creates a new Freighter container using a pre-built image.
-func createFreighterContainer(ctx context.Context, name string, imageName string, testNetwork *testcontainers.DockerNetwork) (*FreighterBackendContainer, error) {
-	containerRequest := testcontainers.ContainerRequest{
+// freighterContainerRequest is the backend as every integration test runs
+// it: the shared instance and any test-owned one start from here.
+func freighterContainerRequest(name string, imageName string, testNetwork *testcontainers.DockerNetwork) testcontainers.ContainerRequest {
+	return testcontainers.ContainerRequest{
 		Name:  name,
 		Image: imageName,
 		Labels: map[string]string{
@@ -411,6 +413,37 @@ func createFreighterContainer(ctx context.Context, name string, imageName string
 		Networks:   []string{testNetwork.Name},
 		WaitingFor: wait.ForHTTP("/api/v1/ping"),
 	}
+}
+
+// StartFreighterContainer starts another backend from the built image for a
+// test that needs its own environment, files in place before boot, or a
+// boot that is expected to fail. The caller terminates it.
+func (s *SharedContainers) StartFreighterContainer(ctx context.Context, name string, env map[string]string, files []testcontainers.ContainerFile, waitFor wait.Strategy) (*FreighterBackendContainer, error) {
+	containerRequest := freighterContainerRequest(name, s.freighterBackendImage, s.TestNetwork)
+	maps.Copy(containerRequest.Env, env)
+	containerRequest.Files = files
+	containerRequest.WaitingFor = waitFor
+	// A container expected to exit never maps its ports, and the start hook
+	// fails on that before the wait strategy runs.
+	if _, exits := waitFor.(*wait.ExitStrategy); exits {
+		containerRequest.ExposedPorts = nil
+	}
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: containerRequest,
+		Started:          true,
+	})
+	if err != nil {
+		if container != nil {
+			_ = container.Terminate(ctx)
+		}
+		return nil, fmt.Errorf("creating freighter container %s: %w", name, err)
+	}
+	return &FreighterBackendContainer{TestContainer: &TestContainer{Container: container, MappedPortStr: FreighterContainerPort}}, nil
+}
+
+// createFreighterContainer starts the shared Freighter container, reused across suites.
+func createFreighterContainer(ctx context.Context, name string, imageName string, testNetwork *testcontainers.DockerNetwork) (*FreighterBackendContainer, error) {
+	containerRequest := freighterContainerRequest(name, imageName, testNetwork)
 
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: containerRequest,
