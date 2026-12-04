@@ -32,6 +32,11 @@ func hopsQuote(t *testing.T, body []byte, labelUSDC bool) (*types.SwapRoute, *me
 
 func hopsQuoteErr(t *testing.T, body []byte, labelUSDC bool) (*types.SwapRoute, *metrics.Swap, error) {
 	t.Helper()
+	return hopsQuoteIcons(t, body, labelUSDC, "")
+}
+
+func hopsQuoteIcons(t *testing.T, body []byte, labelUSDC bool, iconsPath string) (*types.SwapRoute, *metrics.Swap, error) {
+	t.Helper()
 	var q LifiQuote
 	require.NoError(t, json.Unmarshal(body, &q))
 	rpc := &fakeDecimalsRPC{fn: decimalsOf(7)}
@@ -41,7 +46,7 @@ func hopsQuoteErr(t *testing.T, body []byte, labelUSDC bool) (*types.SwapRoute, 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
 	t.Cleanup(srv.Close)
 	m := metrics.NewSwap(prometheus.NewRegistry())
-	src := NewLifiSource(LifiConfig{Client: NewLifiClient(srv.URL, "", srv.Client()), RPC: rpc}, m)
+	src := NewLifiSource(LifiConfig{Client: NewLifiClient(srv.URL, "", srv.Client()), RPC: rpc, VenueIconsPath: iconsPath}, m)
 	req := lifiReq(fmtRaw(t, q.Action.FromAmount, 7))
 	req.ToAsset = eurcContract
 	rt, err := src.Quote(context.Background(), req)

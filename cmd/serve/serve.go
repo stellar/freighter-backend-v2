@@ -3,6 +3,7 @@ package serve
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/stellar/freighter-backend-v2/internal/auth"
 	"github.com/stellar/freighter-backend-v2/internal/config"
 	"github.com/stellar/freighter-backend-v2/internal/services"
+	"github.com/stellar/freighter-backend-v2/internal/services/swap"
 	"github.com/stellar/freighter-backend-v2/internal/utils"
 )
 
@@ -98,6 +100,13 @@ func (s *ServeCmd) Command() *cobra.Command {
 			}
 			if s.Cfg.SwapConfig.LifiEnabled && s.Cfg.SwapConfig.LifiAPIKey == "" {
 				return errors.New("--swap-lifi-api-key (env SWAP_LIFI_API_KEY) is required when --swap-lifi-enabled is true")
+			}
+			// Only LI.FI reads the file. A missing one means no icons; a
+			// present one must be good.
+			if p := s.Cfg.SwapConfig.VenueIconsPath; p != "" && s.Cfg.SwapConfig.LifiEnabled {
+				if _, err := swap.LoadVenueIcons(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return fmt.Errorf("--swap-venue-icons-path: %w", err)
+				}
 			}
 			// The volume threshold and conversion divisor are magnitudes
 			// where 0 is meaningful ("guard disabled" / "conversion not
@@ -189,6 +198,7 @@ func (s *ServeCmd) Command() *cobra.Command {
 	cmd.Flags().BoolVar(&s.Cfg.SwapConfig.LifiEnabled, "swap-lifi-enabled", false, "Enable the LI.FI swap source")
 	cmd.Flags().IntVar(&s.Cfg.SwapConfig.SourceTimeoutSeconds, "swap-source-timeout-seconds", 4, "Per-source timeout in seconds for swap quote requests")
 	cmd.Flags().StringVar(&s.Cfg.SwapConfig.LifiAPIKey, "swap-lifi-api-key", "", "LI.FI API key")
+	cmd.Flags().StringVar(&s.Cfg.SwapConfig.VenueIconsPath, "swap-venue-icons-path", "/app/config/venue_icons.json", "Path to the swap venue icons file, a JSON object from venue name to icon URL; LI.FI route hops carry no icon when it is absent")
 	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookPubnetURL, "swap-sdex-orderbook-pubnet-url", "", "sdex-orderbook base URL for pubnet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
 	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookTestnetURL, "swap-sdex-orderbook-testnet-url", "", "sdex-orderbook base URL for testnet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
 	cmd.Flags().StringVar(&s.Cfg.SwapConfig.SdexOrderbookFuturenetURL, "swap-sdex-orderbook-futurenet-url", "", "sdex-orderbook base URL for futurenet classic swap quotes; Horizon answers when unset or when sdex-orderbook cannot")
