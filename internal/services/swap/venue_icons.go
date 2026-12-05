@@ -15,7 +15,7 @@ import (
 )
 
 // LoadVenueIcons reads the venue icons file: a JSON object from venue name,
-// as it appears in SwapHop.Venue, to the absolute http(s) URL of its icon.
+// as it appears in SwapHop.Venue, to the absolute https URL of its icon.
 // A missing file is fs.ErrNotExist. A file that does not parse returns nil
 // and an error. Bad entries return one error naming each, with the other
 // entries, so one typo in a ConfigMap edit does not strip every icon.
@@ -37,8 +37,10 @@ func LoadVenueIcons(path string) (map[string]string, error) {
 		switch {
 		case venue == "" || strings.TrimSpace(venue) != venue:
 			bad = append(bad, fmt.Errorf("venue icons %s: venue name %q is empty or padded", path, venue))
-		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.ContainsAny(raw, " \t\r\n"):
-			bad = append(bad, fmt.Errorf("venue icons %s: %q for %q must be an absolute http(s) URL", path, raw, venue))
+		// https only: iOS App Transport Security refuses cleartext images,
+		// so an http icon would load on some clients and not others.
+		case err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.ContainsAny(raw, " \t\r\n"):
+			bad = append(bad, fmt.Errorf("venue icons %s: %q for %q must be an absolute https URL", path, raw, venue))
 		default:
 			continue
 		}

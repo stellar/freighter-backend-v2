@@ -29,9 +29,9 @@ func iconsFile(t *testing.T, body string) string {
 }
 
 func TestLoadVenueIcons(t *testing.T) {
-	icons, err := LoadVenueIcons(iconsFile(t, `{"Aquarius": "`+aquariusIcon+`", "Aquarius AMM v2": "http://h/a.png"}`))
+	icons, err := LoadVenueIcons(iconsFile(t, `{"Aquarius": "`+aquariusIcon+`", "Aquarius AMM v2": "https://h/a.png"}`))
 	require.NoError(t, err)
-	assert.Equal(t, map[string]string{"Aquarius": aquariusIcon, "Aquarius AMM v2": "http://h/a.png"}, icons)
+	assert.Equal(t, map[string]string{"Aquarius": aquariusIcon, "Aquarius AMM v2": "https://h/a.png"}, icons)
 
 	icons, err = LoadVenueIcons(iconsFile(t, `{}`))
 	require.NoError(t, err)
@@ -52,6 +52,7 @@ func TestLoadVenueIcons(t *testing.T) {
 		"path only":         `{"Aquarius": "/protocol-icons/aquarius.png"}`,
 		"no host":           `{"Aquarius": "https:///aquarius.png"}`,
 		"other scheme":      `{"Aquarius": "ftp://icons.example/aquarius.png"}`,
+		"cleartext http":    `{"Aquarius": "http://icons.example/aquarius.png"}`,
 		"whitespace in URL": `{"Aquarius": "https://icons.example/a quarius.png"}`,
 		"empty URL":         `{"Aquarius": ""}`,
 	} {

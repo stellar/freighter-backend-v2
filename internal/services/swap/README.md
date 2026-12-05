@@ -43,7 +43,7 @@ shown, so tell those teams the new name before it ships.
 Each hop of a LI.FI route carries `icon`, its venue's icon URL, looked up by
 venue name in the venue icons file: `--swap-venue-icons-path` (env
 `SWAP_VENUE_ICONS_PATH`, default `/app/config/venue_icons.json`), a JSON
-object from venue name to absolute http(s) URL.
+object from venue name to absolute https URL (iOS refuses cleartext images).
 
 ```json
 {
@@ -72,5 +72,7 @@ after a ConfigMap change is the alert that the change broke the file. The PNG it
 
 A venue the parser does not decode is still shown, as one hop named as LI.FI
 names it, without a pool or hop amounts.
-`freighter_swap_lifi_unknown_hop_total` counts those: a venue that keeps
+`freighter_swap_lifi_passthrough_hop_total` counts those: a venue that keeps
 appearing there needs a decoder, and an entry here.
+`freighter_swap_lifi_unknown_hop_total` still means a route collapsed to one
+Soroswap hop because an entry could not be read.
