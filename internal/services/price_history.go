@@ -530,8 +530,14 @@ type cachedAssetMeta struct {
 	// Pointer for the same reason StellarExpertAsset.Volume7d is one: a
 	// float64 here would turn "upstream never reported volume" back into a
 	// genuine zero on the way out of the cache, undoing the distinction.
-	Volume7d *float64 `json:"volume7d,omitempty"`
-	Funded   *int64   `json:"funded,omitempty"`
+	Volume7d              *float64 `json:"volume7d,omitempty"`
+	Funded                *int64   `json:"funded,omitempty"`
+	DailyVolume           *float64 `json:"dailyVolume,omitempty"`
+	WeeklyVolume          *float64 `json:"weeklyVolume,omitempty"`
+	MarketCap             *float64 `json:"marketCap,omitempty"`
+	FullyDilutedValuation *float64 `json:"fullyDilutedValuation,omitempty"`
+	AllTimeHigh           *float64 `json:"allTimeHigh,omitempty"`
+	AllTimeLow            *float64 `json:"allTimeLow,omitempty"`
 	// NotFound marks an authoritative "upstream does not know this asset".
 	// Caching it follows the emptySeriesCacheTTL reasoning: a 404 asset is
 	// the common case for unpriced SEP-41 tokens, and without this every
@@ -541,8 +547,14 @@ type cachedAssetMeta struct {
 
 func (m *cachedAssetMeta) toAsset() *types.StellarExpertAsset {
 	asset := &types.StellarExpertAsset{
-		Decimals: m.Decimals,
-		Volume7d: m.Volume7d,
+		Decimals:              m.Decimals,
+		Volume7d:              m.Volume7d,
+		DailyVolume:           m.DailyVolume,
+		WeeklyVolume:          m.WeeklyVolume,
+		MarketCap:             m.MarketCap,
+		FullyDilutedValuation: m.FullyDilutedValuation,
+		AllTimeHigh:           m.AllTimeHigh,
+		AllTimeLow:            m.AllTimeLow,
 	}
 	asset.Supply = json.Number(m.Supply)
 	asset.Trustlines.Funded = m.Funded
@@ -551,10 +563,16 @@ func (m *cachedAssetMeta) toAsset() *types.StellarExpertAsset {
 
 func assetToCachedMeta(a *types.StellarExpertAsset) cachedAssetMeta {
 	return cachedAssetMeta{
-		Supply:   a.Supply.String(),
-		Decimals: a.Decimals,
-		Volume7d: a.Volume7d,
-		Funded:   a.Trustlines.Funded,
+		Supply:                a.Supply.String(),
+		Decimals:              a.Decimals,
+		Volume7d:              a.Volume7d,
+		Funded:                a.Trustlines.Funded,
+		DailyVolume:           a.DailyVolume,
+		WeeklyVolume:          a.WeeklyVolume,
+		MarketCap:             a.MarketCap,
+		FullyDilutedValuation: a.FullyDilutedValuation,
+		AllTimeHigh:           a.AllTimeHigh,
+		AllTimeLow:            a.AllTimeLow,
 	}
 }
 

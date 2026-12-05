@@ -2,6 +2,7 @@ package types_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -198,4 +199,37 @@ func TestStellarExpertAsset_AbsentVolumeIsNotZeroVolume(t *testing.T) {
 	assert.Nil(t, drifted.Volume7d, "a drifted shape is unknown, not zero")
 	require.NotNil(t, zero.Volume7d, "an explicit zero is a real reading")
 	assert.Equal(t, float64(0), *zero.Volume7d)
+}
+
+const expandedStatsPayload = `{"price":0.115036,"dailyVolume":45173.09,"weeklyVolume":6927272.62,"marketCap":5189304046,"fullyDilutedValuation":11503600000,"allTimeHigh":0.2564546,"allTimeLow":0.115036}`
+
+func TestStellarExpertAsset_DecodesExpandedStats(t *testing.T) {
+	var a types.StellarExpertAsset
+	require.NoError(t, json.Unmarshal([]byte(expandedStatsPayload), &a))
+
+	require.NotNil(t, a.DailyVolume)
+	require.NotNil(t, a.WeeklyVolume)
+	require.NotNil(t, a.MarketCap)
+	require.NotNil(t, a.FullyDilutedValuation)
+	require.NotNil(t, a.AllTimeHigh)
+	require.NotNil(t, a.AllTimeLow)
+	assert.Equal(t, 0.115036, a.Price)
+	assert.Equal(t, 45173.09, *a.DailyVolume)
+	assert.Equal(t, 6927272.62, *a.WeeklyVolume)
+	assert.Equal(t, 5189304046.0, *a.MarketCap)
+	assert.Equal(t, 11503600000.0, *a.FullyDilutedValuation)
+	assert.Equal(t, 0.2564546, *a.AllTimeHigh)
+	assert.Equal(t, 0.115036, *a.AllTimeLow)
+}
+
+func TestStellarExpertAsset_ExpandedStatDriftIsIsolated(t *testing.T) {
+	payload := strings.Replace(expandedStatsPayload, `"marketCap":5189304046`, `"marketCap":"abc","supply":"3321633239782967"`, 1)
+	var a types.StellarExpertAsset
+	require.NoError(t, json.Unmarshal([]byte(payload), &a))
+
+	assert.Nil(t, a.MarketCap)
+	assert.Equal(t, 0.115036, a.Price)
+	assert.Equal(t, json.Number("3321633239782967"), a.Supply)
+	require.NotNil(t, a.FullyDilutedValuation)
+	assert.Equal(t, 11503600000.0, *a.FullyDilutedValuation)
 }

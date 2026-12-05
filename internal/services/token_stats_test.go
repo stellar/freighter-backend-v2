@@ -440,3 +440,32 @@ func TestTokenStats_NotFoundMarkerCapsAtTheConfiguredStatsTTL(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedAssetMeta_RoundTripsExpandedStats(t *testing.T) {
+	asset := &types.StellarExpertAsset{
+		DailyVolume:           float64Ptr(45173.09),
+		WeeklyVolume:          float64Ptr(6927272.62),
+		MarketCap:             float64Ptr(5189304046),
+		FullyDilutedValuation: float64Ptr(11503600000),
+		AllTimeHigh:           float64Ptr(0.2564546),
+		AllTimeLow:            float64Ptr(0.115036),
+	}
+	data, err := json.Marshal(assetToCachedMeta(asset))
+	require.NoError(t, err)
+	var meta cachedAssetMeta
+	require.NoError(t, json.Unmarshal(data, &meta))
+	got := meta.toAsset()
+
+	assert.Equal(t, asset.DailyVolume, got.DailyVolume)
+	assert.Equal(t, asset.WeeklyVolume, got.WeeklyVolume)
+	assert.Equal(t, asset.MarketCap, got.MarketCap)
+	assert.Equal(t, asset.FullyDilutedValuation, got.FullyDilutedValuation)
+	assert.Equal(t, asset.AllTimeHigh, got.AllTimeHigh)
+	assert.Equal(t, asset.AllTimeLow, got.AllTimeLow)
+
+	empty, err := json.Marshal(assetToCachedMeta(&types.StellarExpertAsset{}))
+	require.NoError(t, err)
+	for _, k := range []string{"dailyVolume", "weeklyVolume", "marketCap", "fullyDilutedValuation", "allTimeHigh", "allTimeLow"} {
+		assert.NotContains(t, string(empty), k)
+	}
+}
