@@ -25,13 +25,11 @@ type LifiHop struct {
 }
 
 // lifiHopAmounts returns each hop's raw output amount, aligned with paths, or
-// nil and the reason. Paths and amounts (each path's amount_in) come from the
-// signed transaction, so an estimate is used only when its hops match them hop
-// for hop (position, tokens, pool) and each path's first-hop input equals
-// amount_in; otherwise the route is shown without amounts rather than with
-// numbers for a route not being signed. The estimate's venue names are not
-// read: the transaction decides the venues, and a new LI.FI source must not
-// withhold amounts. Call it before labelSACHops: it compares contract IDs.
+// nil and the reason. The estimate must match the transaction's paths hop
+// for hop (position, tokens, pool), and each first-hop input must match the
+// path input (for XOXNO, sized by the strategy after quoted input fees).
+// The transaction decides the venues. Call before labelSACHops to compare
+// contract IDs.
 func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, label func(string) string) ([][]*big.Int, string) {
 	var steps []struct {
 		Estimate struct {

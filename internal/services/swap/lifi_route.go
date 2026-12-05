@@ -14,10 +14,15 @@ import (
 
 var errNotLifiCall = errors.New("not a LI.FI swap call")
 
+const (
+	lifiSoroswapInterface xdr.ScSymbol = "soroswap_aggregator_v3"
+	lifiXoxnoInterface    xdr.ScSymbol = "xoxno"
+)
+
 // lifiCall is the decoded argument tree of LI.FI's swap invocation.
-// Args is the 7-element aggregator args vec; Args[5] is the distribution.
 type lifiCall struct {
 	Swap         xdr.InvokeContractArgs
+	Interface    xdr.ScSymbol
 	Args         []xdr.ScVal
 	Fees         []xdr.ScVal
 	MinAmountOut *big.Int
@@ -33,20 +38,24 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 		return nil, errNotLifiCall
 	}
 	ic := ops[0].Body.InvokeHostFunctionOp.HostFunction.InvokeContract
-	if ic == nil || len(ic.Args) != 2 {
+	if ic == nil || ic.FunctionName != "swap" || len(ic.Args) != 2 {
 		return nil, errNotLifiCall
 	}
 	params := ic.Args[0]
-	argsVal, ok := scField(params, "args")
+	interfaceVal, _ := scField(params, "interface")
+	name, _ := interfaceVal.GetSym()
+	argsVal, _ := scField(params, "args")
 	args := scVec(argsVal)
-	if !ok || len(args) != 7 {
+	soroswap := name == lifiSoroswapInterface && len(args) == 7
+	xoxno := name == lifiXoxnoInterface && len(args) == 3
+	if !soroswap && !xoxno {
 		return nil, errNotLifiCall
 	}
 	feesVal, ok := scField(params, "fees")
 	if !ok {
 		return nil, errNotLifiCall
 	}
-	if _, isVec := feesVal.GetVec(); !isVec {
+	if _, isVec := feesVal.GetVec(); !isVec && feesVal.Type != xdr.ScValTypeScvVoid {
 		return nil, errNotLifiCall
 	}
 	minVal, ok := scField(params, "min_amount_out")
@@ -61,14 +70,13 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	if receiver == "" {
 		return nil, errNotLifiCall
 	}
-	return &lifiCall{Swap: *ic, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
+	return &lifiCall{Swap: *ic, Interface: name, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
 }
 
 var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "Soroswap": "Soroswap"}
 
-// lifiPaths turns the call's distribution into display paths. Any entry it
-// cannot read collapses the whole result to one direct Soroswap path, so the
-// route is still shown; the unreadable venue is counted.
+// lifiPaths expands Soroswap's distribution. An unreadable hop is counted and
+// falls back to a direct Soroswap path.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
 	fallback := func(venue string) ([]types.SwapPath, []*big.Int) {
 		metrics.RecordSwapUnknownHop(m, venue)

@@ -1,6 +1,7 @@
 package swap
 
 import (
+	"bytes"
 	"fmt"
 	"math/big"
 
@@ -39,7 +40,7 @@ func checkLifiTx(env xdr.TransactionEnvelope, want lifiExpect) error {
 		return err
 	}
 	ih := env.V1.Tx.Operations[0].Body.InvokeHostFunctionOp
-	if err := checkLifiAuth(ih.Auth, ic, want); err != nil {
+	if err := checkLifiAuth(ih.Auth, ic, call, want); err != nil {
 		return err
 	}
 	tx := env.V1.Tx
@@ -116,15 +117,6 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 	if scAddr(a[0]) != want.Account {
 		return checkFailed("args account")
 	}
-	if scAddr(a[1]) != want.FromContract {
-		return checkFailed("args token in")
-	}
-	if scAddr(a[3]) != want.ToContract {
-		return checkFailed("args token out")
-	}
-	if argMin, ok := scI128(a[4]); !ok || argMin.Cmp(call.MinAmountOut) != 0 {
-		return checkFailed("args min out")
-	}
 	// The cap is on the total: the auth tree bounds only the input-leg fee,
 	// and the contract may take these on the output.
 	totalBps := new(big.Int)
@@ -138,6 +130,24 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 		if !ok || bps.Sign() < 0 || totalBps.Add(totalBps, bps).Cmp(big.NewInt(lifiMaxFeeBps)) > 0 {
 			return checkFailed("fee bps")
 		}
+	}
+	if call.Interface == lifiXoxnoInterface {
+		if amount, ok := scI128(a[1]); !ok || amount.Cmp(want.Amount) != 0 {
+			return checkFailed("args amount in")
+		}
+		if decodeXoxnoStrategy(a[2], want.FromContract, want.ToContract) == nil {
+			return checkFailed("xoxno strategy")
+		}
+		return nil
+	}
+	if scAddr(a[1]) != want.FromContract {
+		return checkFailed("args token in")
+	}
+	if scAddr(a[3]) != want.ToContract {
+		return checkFailed("args token out")
+	}
+	if argMin, ok := scI128(a[4]); !ok || argMin.Cmp(call.MinAmountOut) != 0 {
+		return checkFailed("args min out")
 	}
 	partnerBps, _ := scField(a[6], "bps")
 	if bps, ok := scU32(partnerBps); !ok || bps > lifiMaxFeeBps {
@@ -154,7 +164,7 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 // checkLifiAuth is check 4: the authorization tree may move exactly Amount
 // out of Account — a capped fee to FeeRecipient and the rest into the
 // aggregator — and optionally open the destination trustline.
-func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractArgs, want lifiExpect) error {
+func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) error {
 	if len(auth) != 1 {
 		return checkFailed("auth entries")
 	}
@@ -174,6 +184,10 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 
 	feeCap := new(big.Int).Mul(want.Amount, big.NewInt(lifiMaxFeeBps))
 	feeCap.Add(feeCap, big.NewInt(9999)).Quo(feeCap, big.NewInt(10000))
+	aggregator, swapFn := want.Aggregator, "swap_exact_in"
+	if call.Interface == lifiXoxnoInterface {
+		aggregator, swapFn = xoxnoAggregator, "execute_strategy"
+	}
 	fee, swapIn := new(big.Int), (*big.Int)(nil)
 	var sawFee, sawTrust bool
 	for _, child := range root.SubInvocations {
@@ -200,12 +214,15 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 				return checkFailed("auth trust")
 			}
 			sawTrust = true
-		case contract == want.Aggregator && name == "swap_exact_in":
-			y, ok := aggregatorAmount(child, fn, want)
-			if !ok || swapIn != nil {
+		case contract == aggregator && name == swapFn:
+			amount, nestedTrust := aggregatorAmount(child, fn, call, want)
+			if swapIn != nil || amount == nil {
 				return checkFailed("auth aggregator")
 			}
-			swapIn = y
+			if nestedTrust && sawTrust {
+				return checkFailed("auth trust")
+			}
+			swapIn, sawTrust = amount, sawTrust || nestedTrust
 		default:
 			return checkFailed("auth child")
 		}
@@ -219,28 +236,52 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 	return nil
 }
 
-// aggregatorAmount validates Aggregator.swap_exact_in(Account, From, y, To, …)
-// whose only child is From.transfer(Account, Aggregator, y), and returns y.
-func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, want lifiExpect) (*big.Int, bool) {
-	if len(fn.Args) < 4 || scAddr(fn.Args[0]) != want.Account || scAddr(fn.Args[1]) != want.FromContract ||
-		scAddr(fn.Args[3]) != want.ToContract || len(inv.SubInvocations) != 1 {
+// aggregatorAmount validates the net input and the account's nested authorizations.
+func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) (*big.Int, bool) {
+	amountIndex := 2
+	if call.Interface == lifiXoxnoInterface {
+		if len(fn.Args) != 3 {
+			return nil, false
+		}
+		payload, ok := fn.Args[2].GetBytes()
+		outer, _ := call.Args[2].GetBytes()
+		if !ok || !bytes.Equal(payload, outer) {
+			return nil, false
+		}
+		amountIndex = 1
+	} else if len(fn.Args) < 4 || scAddr(fn.Args[1]) != want.FromContract || scAddr(fn.Args[3]) != want.ToContract {
 		return nil, false
 	}
-	y, ok := scI128(fn.Args[2])
-	if !ok || y.Sign() <= 0 {
+	amount, ok := scI128(fn.Args[amountIndex])
+	if !ok || amount.Sign() <= 0 || scAddr(fn.Args[0]) != want.Account {
 		return nil, false
 	}
-	sub := inv.SubInvocations[0]
-	subFn, ok := contractFn(sub)
-	if !ok || addrString(subFn.ContractAddress) != want.FromContract || subFn.FunctionName != "transfer" ||
-		len(sub.SubInvocations) != 0 {
+	var sawTransfer, sawTrust bool
+	for _, child := range inv.SubInvocations {
+		sub, ok := contractFn(child)
+		if !ok || len(child.SubInvocations) != 0 {
+			return nil, false
+		}
+		switch contract := addrString(sub.ContractAddress); {
+		case contract == want.FromContract && sub.FunctionName == "transfer":
+			moved, ok := transferAmount(sub, want.Account, addrString(fn.ContractAddress))
+			if !ok || sawTransfer || moved.Cmp(amount) != 0 {
+				return nil, false
+			}
+			sawTransfer = true
+		case call.Interface == lifiXoxnoInterface && contract == want.ToContract && sub.FunctionName == "trust":
+			if sawTrust || !want.ToClassic || len(sub.Args) != 1 || scAddr(sub.Args[0]) != want.Account {
+				return nil, false
+			}
+			sawTrust = true
+		default:
+			return nil, false
+		}
+	}
+	if !sawTransfer {
 		return nil, false
 	}
-	moved, ok := transferAmount(subFn, want.Account, want.Aggregator)
-	if !ok || moved.Cmp(y) != 0 {
-		return nil, false
-	}
-	return y, true
+	return amount, sawTrust
 }
 
 func contractFn(inv xdr.SorobanAuthorizedInvocation) (xdr.InvokeContractArgs, bool) {
@@ -258,3 +299,6 @@ func transferAmount(fn xdr.InvokeContractArgs, from, to string) (*big.Int, bool)
 	}
 	return scI128(fn.Args[2])
 }
+
+// LI.FI enforces the reviewed minimum. XOXNO validates and executes its own
+// instruction stream. Read only the strategy header and the referenced fields.
