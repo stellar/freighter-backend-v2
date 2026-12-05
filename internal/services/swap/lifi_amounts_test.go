@@ -269,5 +269,5 @@ func TestLifiHopAmountsWithheldForUnknownVenue(t *testing.T) {
 	assert.Equal(t, []types.SwapHop{{Venue: "Mystery", From: "XLM", To: eurcContract}}, rt.Paths[1].Hops)
 	assert.Equal(t, [][]string{{""}, {""}}, hopAmounts(rt.Paths))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("mismatch")))
-	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("other")))
 }

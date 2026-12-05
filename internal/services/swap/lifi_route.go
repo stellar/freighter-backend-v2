@@ -71,8 +71,9 @@ var lifiVenues = map[string]string{"Aqua": "Aquarius", "Sushi": "SushiSwap", "So
 // lifiPaths turns the call's distribution into display paths. An entry with a
 // venue the parser does not know becomes one pool-less hop under that venue's
 // own name, so its share and the other entries' detail survive; the venue is
-// counted. An entry that cannot be read at all collapses the whole result to
-// one direct Soroswap path, so the route is still shown.
+// counted as a pass-through. An entry that cannot be read at all collapses the
+// whole result to one direct Soroswap path, so the route is still shown, and
+// is counted as unknown.
 func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
 	fallback := func(venue string) ([]types.SwapPath, []*big.Int) {
 		metrics.RecordSwapUnknownHop(m, venue)
@@ -84,6 +85,9 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 	label := endpointLabel(from, to, fromContract, toContract)
 
 	entries := scVec(call.Args[5])
+	// Recorded only when the route is returned: a pass-through in a route that
+	// then collapses was never served.
+	var passthrough []string
 	amounts := make([]*big.Int, len(entries))
 	paths := make([]types.SwapPath, len(entries))
 	total := new(big.Int)
@@ -113,7 +117,7 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 				if _, isSym := hop[0].GetSym(); !isSym {
 					return fallback(venue)
 				}
-				metrics.RecordSwapUnknownHop(m, venue)
+				passthrough = append(passthrough, venue)
 				if unknown == "" {
 					unknown = venue
 				}
@@ -141,6 +145,9 @@ func lifiPaths(call *lifiCall, from, to Asset, fromContract, toContract string, 
 	}
 	for i := range paths {
 		paths[i].Share = shareString(amounts[i], total)
+	}
+	for _, venue := range passthrough {
+		metrics.RecordSwapPassthroughHop(m, venue)
 	}
 	return paths, amounts
 }

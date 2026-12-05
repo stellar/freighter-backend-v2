@@ -245,7 +245,8 @@ func TestLifiRouteUnknownVenuePassesThrough(t *testing.T) {
 	assert.Equal(t, orig[0], paths[0])
 	assert.Equal(t, orig[1].Share, paths[1].Share)
 	assert.Equal(t, []types.SwapHop{{Venue: "Mystery", From: "XLM", To: rc.to.ID}}, paths[1].Hops)
-	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("other")))
+	assert.Equal(t, 0, testutil.CollectAndCount(m.UnknownHops), "the route did not collapse")
 
 	// A venue in the metric's closed set is counted under its own name.
 	m = metrics.NewSwap(prometheus.NewRegistry())
@@ -253,7 +254,7 @@ func TestLifiRouteUnknownVenuePassesThrough(t *testing.T) {
 	require.Len(t, paths, 2)
 	assert.Equal(t, []types.SwapHop{{Venue: "Phoenix", From: "XLM", To: rc.to.ID}}, paths[0].Hops)
 	assert.Equal(t, orig[1], paths[1])
-	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("Phoenix")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("Phoenix")))
 
 	// A symbol is at most 32 bytes; an unknown venue written as a string, which
 	// has no such bound, is not passed through to the client.
@@ -267,6 +268,27 @@ func TestLifiRouteUnknownVenuePassesThrough(t *testing.T) {
 	paths, _ = lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
 	assert.Equal(t, []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: "XLM", To: rc.to.ID}}}}, paths)
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+	assert.Equal(t, 0, testutil.CollectAndCount(m.PassthroughHops))
+}
+
+// A pass-through in a route that a later entry collapses is not counted: the
+// route served is the synthetic one, and the collapse is counted once.
+func TestLifiRoutePassthroughThenCollapseCountsOnlyTheCollapse(t *testing.T) {
+	env, _ := fixtureEnvelope(t, "lifi_quote_xlm_usdc_trust.json")
+	rc := xlmTo(t, "USDC:"+usdcIssuer)
+	mod := cloneEnvelope(t, env)
+	setVenueSym(t, &mod, 0, 0, "Phoenix")
+	// Entry 1's first hop has Sushi's body; under Aqua's name it cannot be read.
+	setVenueSym(t, &mod, 1, 0, "Aqua")
+	call, err := decodeLifiCall(mod)
+	require.NoError(t, err)
+
+	m := metrics.NewSwap(prometheus.NewRegistry())
+	paths, _ := lifiPaths(call, rc.from, rc.to, rc.fromContract, rc.toContract, m)
+	assert.Equal(t, []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "Soroswap", From: "XLM", To: rc.to.ID}}}}, paths)
+	assert.Equal(t, 0, testutil.CollectAndCount(m.PassthroughHops))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("Aqua")))
+	assert.Equal(t, 1, testutil.CollectAndCount(m.UnknownHops))
 }
 
 func TestLifiRouteMalformedShapesNeverPanic(t *testing.T) {

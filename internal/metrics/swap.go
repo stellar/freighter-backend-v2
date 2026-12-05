@@ -11,13 +11,14 @@ var knownHopVenues = map[string]bool{"Aqua": true, "Sushi": true, "Soroswap": tr
 
 // Swap holds swap routing metrics. Must be created via NewSwap.
 type Swap struct {
-	SourceRequests *prometheus.CounterVec
-	UnknownHops    *prometheus.CounterVec
-	HopLabels      *prometheus.CounterVec
-	HopAmounts     *prometheus.CounterVec
-	VenueIconsLoad *prometheus.CounterVec
-	Winners        *prometheus.CounterVec
-	MarginBps      *prometheus.HistogramVec
+	SourceRequests  *prometheus.CounterVec
+	UnknownHops     *prometheus.CounterVec
+	PassthroughHops *prometheus.CounterVec
+	HopLabels       *prometheus.CounterVec
+	HopAmounts      *prometheus.CounterVec
+	VenueIconsLoad  *prometheus.CounterVec
+	Winners         *prometheus.CounterVec
+	MarginBps       *prometheus.HistogramVec
 
 	OrderbookFallbacks *prometheus.CounterVec
 }
@@ -31,7 +32,11 @@ func NewSwap(reg prometheus.Registerer) *Swap {
 		}, []string{"source", "op", "result"}),
 		UnknownHops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "freighter_swap_lifi_unknown_hop_total",
-			Help: "LI.FI route hops the backend could not read, by venue.",
+			Help: "LI.FI routes collapsed to one synthetic Soroswap hop because an entry could not be read, by the venue it failed on (other: no venue).",
+		}, []string{"venue"}),
+		PassthroughHops: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "freighter_swap_lifi_passthrough_hop_total",
+			Help: "LI.FI route hops served under a venue the backend does not decode, by venue; the route is served intact, that hop has no pool and the route has no hop amounts.",
 		}, []string{"venue"}),
 		HopLabels: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "freighter_swap_lifi_hop_label_total",
@@ -59,7 +64,7 @@ func NewSwap(reg prometheus.Registerer) *Swap {
 			Help: "Classic quotes answered by Horizon because sdex-orderbook could not, by network and reason (not_ready|timeout|error).",
 		}, []string{"network", "reason"}),
 	}
-	reg.MustRegister(s.SourceRequests, s.UnknownHops, s.HopLabels, s.HopAmounts, s.VenueIconsLoad, s.Winners, s.MarginBps, s.OrderbookFallbacks)
+	reg.MustRegister(s.SourceRequests, s.UnknownHops, s.PassthroughHops, s.HopLabels, s.HopAmounts, s.VenueIconsLoad, s.Winners, s.MarginBps, s.OrderbookFallbacks)
 	return s
 }
 
@@ -71,8 +76,22 @@ func RecordSwapSource(m *Swap, source, op, result string) {
 	m.SourceRequests.WithLabelValues(source, op, result).Inc()
 }
 
-// RecordSwapUnknownHop records an LI.FI hop the backend could not read.
-// Venues outside the closed set are bucketed as "other". Nil-safe.
+// RecordSwapPassthroughHop records an LI.FI hop served under a venue the
+// backend does not decode. Venues outside the closed set are bucketed as
+// "other". Nil-safe.
+func RecordSwapPassthroughHop(m *Swap, venue string) {
+	if m == nil {
+		return
+	}
+	if !knownHopVenues[venue] {
+		venue = "other"
+	}
+	m.PassthroughHops.WithLabelValues(venue).Inc()
+}
+
+// RecordSwapUnknownHop records an LI.FI route collapsed to one Soroswap hop
+// because an entry could not be read, by the venue it failed on. Venues
+// outside the closed set are bucketed as "other". Nil-safe.
 func RecordSwapUnknownHop(m *Swap, venue string) {
 	if m == nil {
 		return
