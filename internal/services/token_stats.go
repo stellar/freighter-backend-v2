@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/stellar/freighter-backend-v2/internal/logger"
 	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
+	"github.com/stellar/freighter-backend-v2/internal/utils/assetid"
 )
 
 // defaultSupplyDecimals is the scale applied when the asset payload omits
@@ -113,7 +115,42 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 		holders := *meta.Trustlines.Funded
 		stats.Holders = &holders
 	}
+
+	stats.MarketCap = positiveFinite(meta.MarketCap)
+	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
+	// Equal figures would render as two identical rows, which reads as a bug.
+	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.MarketCap == *stats.FullyDilutedValuation {
+		stats.FullyDilutedValuation = nil
+	}
+	// Zero volume is a real answer for an illiquid token; zero elsewhere is not.
+	stats.DailyVolume = nonNegativeFinite(meta.DailyVolume)
+	stats.WeeklyVolume = nonNegativeFinite(meta.WeeklyVolume)
+	stats.AllTimeHigh = positiveFinite(meta.AllTimeHigh)
+	stats.AllTimeLow = positiveFinite(meta.AllTimeLow)
+
+	if stats.MarketCap != nil || stats.FullyDilutedValuation != nil {
+		stats.MarketCapScope = types.MarketCapScopeStellar
+		if canonical == assetid.NativeCanonical {
+			stats.MarketCapScope = types.MarketCapScopeGlobal
+		}
+	}
 	return stats, nil
+}
+
+func positiveFinite(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v <= 0 {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func nonNegativeFinite(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 {
+		return nil
+	}
+	out := *v
+	return &out
 }
 
 // scaleSupplyByDecimals converts the raw integer supply string into its

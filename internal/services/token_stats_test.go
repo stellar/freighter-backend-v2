@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
 	"github.com/stellar/freighter-backend-v2/internal/utils"
+	"github.com/stellar/freighter-backend-v2/internal/utils/assetid"
 )
 
 func newStatsService(expert types.StellarExpertService, cache JSONCache, cfg PriceHistoryServiceConfig) *priceHistoryService {
@@ -468,4 +470,156 @@ func TestCachedAssetMeta_RoundTripsExpandedStats(t *testing.T) {
 	for _, k := range []string{"dailyVolume", "weeklyVolume", "marketCap", "fullyDilutedValuation", "allTimeHigh", "allTimeLow"} {
 		assert.NotContains(t, string(empty), k)
 	}
+}
+
+func usdcStats(t *testing.T, mutate func(*types.StellarExpertAsset)) *types.TokenStats {
+	t.Helper()
+	asset := &types.StellarExpertAsset{Price: 1}
+	mutate(asset)
+	expert := newFakeStellarExpert()
+	expert.Set("USDC-"+testIssuer+"-1", asset)
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), "USDC:"+testIssuer, types.PUBLIC)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_XLMMarketFiguresAreGlobal(t *testing.T) {
+	t.Parallel()
+
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", &types.StellarExpertAsset{
+		Price:                 0.16,
+		MarketCap:             float64Ptr(5189304046),
+		FullyDilutedValuation: float64Ptr(11503600000),
+		DailyVolume:           float64Ptr(45173.09),
+		WeeklyVolume:          float64Ptr(6927272.62),
+		AllTimeHigh:           float64Ptr(0.2564546),
+		AllTimeLow:            float64Ptr(0.115036),
+	})
+
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 5189304046.0, *got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 11503600000.0, *got.FullyDilutedValuation)
+	require.NotNil(t, got.DailyVolume)
+	assert.Equal(t, 45173.09, *got.DailyVolume)
+	require.NotNil(t, got.WeeklyVolume)
+	assert.Equal(t, 6927272.62, *got.WeeklyVolume)
+	require.NotNil(t, got.AllTimeHigh)
+	assert.Equal(t, 0.2564546, *got.AllTimeHigh)
+	require.NotNil(t, got.AllTimeLow)
+	assert.Equal(t, 0.115036, *got.AllTimeLow)
+	assert.Equal(t, types.MarketCapScopeGlobal, got.MarketCapScope)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+// The handler normalises "native" to NativeCanonical before the service runs
+// (handler tests mock the service, so the scope is pinned here).
+func TestTokenStats_NativeRequestIsGlobal(t *testing.T) {
+	t.Parallel()
+
+	canonical, err := assetid.Normalize("native")
+	require.NoError(t, err)
+	require.Equal(t, "XLM", canonical)
+
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", &types.StellarExpertAsset{Price: 0.16, MarketCap: float64Ptr(1)})
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), assetid.NativeCanonical, types.PUBLIC)
+	require.NoError(t, err)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_NonNativeEqualFDVIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(332414995)
+		a.FullyDilutedValuation = float64Ptr(332414995)
+	})
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 332414995.0, *got.MarketCap)
+	assert.Nil(t, got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+func TestTokenStats_NonNativeDifferingFDVIsKept(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(100)
+		a.FullyDilutedValuation = float64Ptr(200)
+	})
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 100.0, *got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 200.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+func TestTokenStats_UnusableExpandedValuesAreOmitted(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		set    func(*types.StellarExpertAsset, *float64)
+		get    func(*types.TokenStats) *float64
+		values []float64
+	}{
+		{"marketCap", func(a *types.StellarExpertAsset, v *float64) { a.MarketCap = v }, func(s *types.TokenStats) *float64 { return s.MarketCap }, []float64{-1, math.NaN(), math.Inf(1), 0}},
+		{"fdv", func(a *types.StellarExpertAsset, v *float64) { a.FullyDilutedValuation = v }, func(s *types.TokenStats) *float64 { return s.FullyDilutedValuation }, []float64{0}},
+		{"ath", func(a *types.StellarExpertAsset, v *float64) { a.AllTimeHigh = v }, func(s *types.TokenStats) *float64 { return s.AllTimeHigh }, []float64{0}},
+		{"atl", func(a *types.StellarExpertAsset, v *float64) { a.AllTimeLow = v }, func(s *types.TokenStats) *float64 { return s.AllTimeLow }, []float64{-0.5}},
+		{"dailyVolume", func(a *types.StellarExpertAsset, v *float64) { a.DailyVolume = v }, func(s *types.TokenStats) *float64 { return s.DailyVolume }, []float64{-1}},
+		{"weeklyVolume", func(a *types.StellarExpertAsset, v *float64) { a.WeeklyVolume = v }, func(s *types.TokenStats) *float64 { return s.WeeklyVolume }, []float64{math.Inf(1)}},
+	}
+	for _, tc := range cases {
+		for _, v := range tc.values {
+			t.Run(fmt.Sprintf("%s=%v", tc.name, v), func(t *testing.T) {
+				t.Parallel()
+				got := usdcStats(t, func(a *types.StellarExpertAsset) { tc.set(a, float64Ptr(v)) })
+				assert.Nil(t, tc.get(got))
+				assert.Empty(t, got.MarketCapScope)
+			})
+		}
+	}
+
+	t.Run("dailyVolume=0 is kept", func(t *testing.T) {
+		t.Parallel()
+		got := usdcStats(t, func(a *types.StellarExpertAsset) { a.DailyVolume = float64Ptr(0) })
+		require.NotNil(t, got.DailyVolume)
+		assert.Equal(t, 0.0, *got.DailyVolume)
+	})
+}
+
+func TestTokenStats_ScopeOnlyWithMarketFigures(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) { a.DailyVolume = float64Ptr(10) })
+
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"dailyVolume":10`)
+	assert.NotContains(t, string(raw), "marketCapScope")
+}
+
+func TestTokenStats_FDVAloneStillScoped(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(-1)
+		a.FullyDilutedValuation = float64Ptr(50)
+	})
+
+	assert.Nil(t, got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 50.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
 }

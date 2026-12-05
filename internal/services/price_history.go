@@ -517,7 +517,7 @@ func (s *priceHistoryService) cacheSeries(ctx context.Context, key string, value
 
 // cachedAssetMeta is the on-disk shape of one tokenstats:v1 entry — the
 // asset-payload subset its two readers actually consult: the volume verdict
-// (Volume7d) and the token-stats endpoint (Supply, Decimals, Funded).
+// and the token-stats endpoint.
 // Supply is kept as a string because real supplies exceed float64's
 // exact-integer range (and an empty json.Number does not marshal).
 //

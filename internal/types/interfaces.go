@@ -292,9 +292,7 @@ type PriceHistoryService interface {
 
 // TokenStats is the /token-stats payload minus the echoed token key. It
 // contains ONLY sourceable fields: anything absent from the upstream payload
-// (or unsourceable as designed — Market Cap, FDV, Max Supply, volume rows
-// pending unit confirmation) is omitted entirely, never emitted as null or
-// zero.
+// is omitted entirely, never emitted as null or zero.
 type TokenStats struct {
 	// SupplyOnStellar is the raw upstream supply scaled by decimals
 	// (default 7 when absent) — the Stellar-scoped issued amount, which is
@@ -302,7 +300,23 @@ type TokenStats struct {
 	SupplyOnStellar *string `json:"supplyOnStellar,omitempty"`
 	// Holders is trustlines.funded.
 	Holders *int64 `json:"holders,omitempty"`
+
+	MarketCap             *float64 `json:"marketCap,omitempty"`
+	FullyDilutedValuation *float64 `json:"fullyDilutedValuation,omitempty"`
+	// MarketCapScope says what MarketCap and FullyDilutedValuation measure:
+	// MarketCapScopeGlobal or MarketCapScopeStellar. Set only when one of
+	// them is present.
+	MarketCapScope string   `json:"marketCapScope,omitempty"`
+	DailyVolume    *float64 `json:"dailyVolume,omitempty"`
+	WeeklyVolume   *float64 `json:"weeklyVolume,omitempty"`
+	AllTimeHigh    *float64 `json:"allTimeHigh,omitempty"`
+	AllTimeLow     *float64 `json:"allTimeLow,omitempty"`
 }
+
+const (
+	MarketCapScopeGlobal  = "global"
+	MarketCapScopeStellar = "stellar"
+)
 
 type TokenStatsService interface {
 	Service
