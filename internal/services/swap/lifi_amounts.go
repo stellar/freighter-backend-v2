@@ -63,7 +63,7 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, la
 		}
 		want := paths[h.Path].Hops[j]
 		amt, ok := new(big.Int).SetString(h.ToAmount, 10)
-		// Every decoded hop has a pool; lifiPaths' fallback path does not.
+		// Every decoded hop has a pool; lifiPaths' fallback and unknown-venue hops do not.
 		// Aquarius pools are only a hash prefix in the transaction, so only
 		// contract-ID pools can be compared, and only when the estimate names one.
 		poolDiffers := strkey.IsValidContractAddress(want.Pool) && h.Pool != "" && h.Pool != want.Pool

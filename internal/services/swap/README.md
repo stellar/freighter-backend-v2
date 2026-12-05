@@ -37,3 +37,42 @@ timeouts, panics, route validation, ranking and metrics for all of them.
 
 The extension and mobile clients decide how a source and its hop venues are
 shown, so tell those teams the new name before it ships.
+
+## Venue icons
+
+Each hop of a LI.FI route carries `icon`, its venue's icon URL, looked up by
+venue name in the venue icons file: `--swap-venue-icons-path` (env
+`SWAP_VENUE_ICONS_PATH`, default `/app/config/venue_icons.json`), a JSON
+object from venue name to absolute https URL (iOS refuses cleartext images).
+
+```json
+{
+  "Aquarius": "https://freighter-protocol-icons.stellar.org/protocol-icons/aquarius.png",
+  "Soroswap": "https://freighter-protocol-icons.stellar.org/protocol-icons/soroswap.png",
+  "SushiSwap": "https://freighter-protocol-icons.stellar.org/protocol-icons/sushiswap.png"
+}
+```
+
+The key is the name exactly as it appears in `hop.venue`, case included: a
+decoded venue's display name (`lifiVenues` in `lifi_route.go`: `Aquarius`,
+`SushiSwap`, `Soroswap`, not the `Aqua`/`Sushi` symbols) or, for a venue the
+parser does not decode, the symbol LI.FI used. A venue not in the file has no `icon` and
+clients show a placeholder; classic (`stellar-dex`) hops never have one, as
+clients draw their own Stellar logo.
+
+The file is read on every quote, like `protocols.json`, so adding a venue is
+a change to the `freighter-protocols-config` ConfigMap in `stellar/kube`
+(one key next to `protocols.json`, in each environment) with no restart.
+With LI.FI enabled, `serve` refuses to start on a file it cannot parse or
+that holds a bad entry; an absent file means no icons. A bad entry edited in
+after startup is logged on each quote and the other entries still serve.
+Every read counts in `freighter_swap_venue_icons_load_total{result}`
+(`loaded`, `partial`, `missing`, `unreadable`), so `partial` or `unreadable`
+after a ConfigMap change is the alert that the change broke the file. The PNG itself lives in `stellar/freighter-protocol-icons`.
+
+A venue the parser does not decode is still shown, as one hop named as LI.FI
+names it, without a pool or hop amounts.
+`freighter_swap_lifi_passthrough_hop_total` counts those: a venue that keeps
+appearing there needs a decoder, and an entry here.
+`freighter_swap_lifi_unknown_hop_total` still means a route collapsed to one
+Soroswap hop because an entry could not be read.

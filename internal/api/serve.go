@@ -179,12 +179,13 @@ func (s *ApiServer) initServices() error {
 	}, s.rpcService))
 	if s.cfg.SwapConfig.LifiEnabled {
 		sources = append(sources, swap.NewLifiSource(swap.LifiConfig{
-			Client:       swap.NewLifiClient(swap.LifiBaseURL, s.cfg.SwapConfig.LifiAPIKey, nil),
-			SwapContract: swap.LifiSwapContract,
-			FeeRecipient: swap.LifiFeeRecipient,
-			PartnerID:    swap.LifiPartnerID,
-			Aggregator:   swap.SoroswapAggregator,
-			RPC:          s.rpcService,
+			Client:         swap.NewLifiClient(swap.LifiBaseURL, s.cfg.SwapConfig.LifiAPIKey, nil),
+			SwapContract:   swap.LifiSwapContract,
+			FeeRecipient:   swap.LifiFeeRecipient,
+			PartnerID:      swap.LifiPartnerID,
+			Aggregator:     swap.SoroswapAggregator,
+			RPC:            s.rpcService,
+			VenueIconsPath: s.cfg.SwapConfig.VenueIconsPath,
 		}, s.appMetrics.Swap))
 	}
 	s.swapService = swap.NewRouter(sources,
