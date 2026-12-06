@@ -30,6 +30,7 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 	t.Run("happy path 200 forwards the XDR and network", func(t *testing.T) {
 		t.Parallel()
 		opIndex := int32(0)
+		authEntryIndex := 1
 		var gotXDR, gotAccount, gotNetwork string
 		mockSvc := &utils.MockWalletBackendService{
 			PreviewTransactionFunc: func(_ context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error) {
@@ -42,7 +43,9 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 							TokenID:                  "CUSDC", Amount: "5000000",
 						},
 					},
-					Tokens: []types.SimulatedToken{},
+					Tokens:            []types.SimulatedToken{},
+					CallsCompared:     true,
+					CallsNotPreviewed: []types.CallNotPreviewed{{AuthEntryIndex: &authEntryIndex, ContractID: "CPOOL", Function: "claim", Path: []int{0}}},
 				}, nil
 			},
 		}
@@ -56,7 +59,9 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		assert.JSONEq(t, `{"data": {
 			"latest_ledger": 123,
 			"state_changes": [{"variant": "BalanceChange", "type": "BALANCE", "reason": "DEBIT", "account_address": "GSENDER", "operation_index": 0, "token_id": "CUSDC", "amount": "5000000"}],
-			"tokens": []
+			"tokens": [],
+			"calls_compared": true,
+			"calls_not_previewed": [{"auth_entry_index": 1, "contract_id": "CPOOL", "function": "claim", "path": [0]}]
 		}}`, rr.Body.String())
 	})
 
@@ -105,11 +110,11 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 				t.Error("the transaction preview must not be called")
 				return nil, nil
 			},
-			PreviewAuthEntryFunc: func(_ context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error) {
+			PreviewAuthEntryFunc: func(_ context.Context, authEntryXDR, accountAddress, network string) (*types.TransactionPreview, error) {
 				gotEntry, gotAccount, gotNetwork = authEntryXDR, accountAddress, network
 				expiration := uint32(700)
-				return &types.AuthEntryPreview{
-					TransactionPreview: types.TransactionPreview{LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}},
+				return &types.TransactionPreview{
+					LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}, CallsCompared: true,
 					CallsNotPreviewed: []types.CallNotPreviewed{
 						{ContractID: "CTOKEN", Function: "approve", Path: []int{0, 1}, Effect: &types.CallEffect{
 							Type: types.CallEffectApprove, TokenID: "CTOKEN", From: "GFROM", Spender: "CSPENDER", Amount: "5", ExpirationLedger: &expiration,
@@ -126,7 +131,7 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 		assert.Equal(t, "BBBB", gotEntry)
 		assert.Equal(t, "GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF", gotAccount)
 		assert.Equal(t, types.TESTNET, gotNetwork)
-		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_not_previewed": [
+		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_compared": true, "calls_not_previewed": [
 			{"contract_id": "CTOKEN", "function": "approve", "path": [0, 1], "effect": {
 				"type": "APPROVE", "token_id": "CTOKEN", "from": "GFROM", "spender": "CSPENDER", "amount": "5", "expiration_ledger": 700
 			}},
@@ -137,21 +142,21 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 	t.Run("an auth entry the preview covers has an empty calls_not_previewed", func(t *testing.T) {
 		t.Parallel()
 		mockSvc := &utils.MockWalletBackendService{
-			PreviewAuthEntryResult: &types.AuthEntryPreview{
-				TransactionPreview: types.TransactionPreview{LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}},
-				CallsNotPreviewed:  []types.CallNotPreviewed{},
+			PreviewAuthEntryResult: &types.TransactionPreview{
+				LatestLedger: 9, StateChanges: []types.SimulatedStateChange{}, Tokens: []types.SimulatedToken{}, CallsCompared: true,
+				CallsNotPreviewed: []types.CallNotPreviewed{},
 			},
 		}
 		rr := httptest.NewRecorder()
 		err := NewSimulateStateChangesHandler(mockSvc).SimulateStateChanges(rr, simulateRequest("/x?network=TESTNET", `{"auth_entry_xdr":"BBBB","account_address":"GBTYAFHGNZSTE4VBWZYAGB3SRGJEPTI5I4Y22KZ4JTVAN56LESB6JZOF"}`))
 		require.NoError(t, err)
-		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_not_previewed": []}}`, rr.Body.String())
+		assert.JSONEq(t, `{"data": {"latest_ledger": 9, "state_changes": [], "tokens": [], "calls_compared": true, "calls_not_previewed": []}}`, rr.Body.String())
 	})
 
 	t.Run("an unusable auth entry is a 400 with its code", func(t *testing.T) {
 		t.Parallel()
 		mockSvc := &utils.MockWalletBackendService{
-			PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.AuthEntryPreview, error) {
+			PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.TransactionPreview, error) {
 				return nil, &types.SimulationRejectedError{Code: types.SimulationCodeInvalidAuthEntryXDR, Message: "cannot read"}
 			},
 		}
@@ -183,7 +188,7 @@ func TestSimulateStateChanges_Handler(t *testing.T) {
 					t.Error("service must not be called")
 					return nil, nil
 				},
-				PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.AuthEntryPreview, error) {
+				PreviewAuthEntryFunc: func(context.Context, string, string, string) (*types.TransactionPreview, error) {
 					t.Error("service must not be called")
 					return nil, nil
 				},

@@ -351,6 +351,11 @@ func (w *walletBackendService) GetAccountTransactions(ctx context.Context, addre
 // would produce on accountAddress. A transaction wallet-backend cannot preview
 // is returned as a *types.SimulationRejectedError so callers can tell it from
 // an upstream failure.
+//
+// When the transaction carries auth for the account, it is also simulated with
+// the auth removed, and the calls that auth allows are compared with what that
+// simulation used. The preview has CallsCompared false when they cannot be
+// compared.
 func (w *walletBackendService) PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (_ *types.TransactionPreview, err error) {
 	start := time.Now()
 	defer func() { w.recordWBCall("PreviewTransaction", network, start, err) }()
@@ -360,6 +365,20 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 		return nil, fmt.Errorf("wallet backend client not configured for network: %s", network)
 	}
 
+	// Both simulations run at once, so the comparison adds no time.
+	type simulation struct {
+		result *wbtypes.SimulatedStateChanges
+		err    error
+	}
+	txAuth, authErr := newTransactionAuth(transactionXDR, accountAddress)
+	withoutAuth := make(chan simulation, 1)
+	if txAuth != nil {
+		go func() {
+			result, simErr := client.SimulateStateChanges(ctx, txAuth.TransactionXDR)
+			withoutAuth <- simulation{result: result, err: simErr}
+		}()
+	}
+
 	result, err := client.SimulateStateChanges(ctx, transactionXDR)
 	if err != nil {
 		if rejected := simulationRejection(err); rejected != nil {
@@ -367,7 +386,39 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 		}
 		return nil, classifyWBError(err)
 	}
-	return mapTransactionPreview(result, accountAddress), nil
+	preview := mapTransactionPreview(result, accountAddress)
+	if authErr != nil {
+		preview.CallsCompared = false
+		return preview, nil
+	}
+	if txAuth == nil {
+		return preview, nil
+	}
+
+	recordedSimulation := <-withoutAuth
+	if recordedSimulation.err != nil {
+		// The transaction can need its auth to simulate at all.
+		if simulationRejection(recordedSimulation.err) != nil {
+			preview.CallsCompared = false
+			return preview, nil
+		}
+		return nil, classifyWBError(recordedSimulation.err)
+	}
+	recorded, err := decodeRecordedAuth(recordedSimulation.result)
+	if err != nil {
+		return nil, err
+	}
+	calls, err := callsNotPreviewed(recorded, accountAddress, txAuth.SourceAccount, txAuth.Authorized)
+	if err != nil {
+		// The two simulations disagree on what the account must allow.
+		if errors.Is(err, ErrAuthEntryInsufficient) {
+			preview.CallsCompared = false
+			return preview, nil
+		}
+		return nil, err
+	}
+	preview.CallsNotPreviewed = calls
+	return preview, nil
 }
 
 // PreviewAuthEntry previews what the call an auth entry allows
@@ -375,7 +426,7 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 // auth attached and lists the calls the entry allows that the simulation did
 // not use. An entry that cannot be previewed is returned as a
 // *types.SimulationRejectedError.
-func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (_ *types.AuthEntryPreview, err error) {
+func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (_ *types.TransactionPreview, err error) {
 	// An unusable entry is rejected here, before the call is timed and counted.
 	authEntry, err := newAuthEntryTransaction(authEntryXDR, accountAddress, network)
 	if err != nil {
@@ -401,13 +452,11 @@ func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXD
 		return nil, classifyWBError(err)
 	}
 
-	recorded := make([]xdr.SorobanAuthorizationEntry, len(result.AuthEntries))
-	for i, encoded := range result.AuthEntries {
-		if err = xdr.SafeUnmarshalBase64(encoded, &recorded[i]); err != nil {
-			return nil, &metrics.UpstreamError{Kind: "invalid_response", Err: fmt.Errorf("decoding simulated auth entry %d: %w", i, err)}
-		}
+	recorded, err := decodeRecordedAuth(result)
+	if err != nil {
+		return nil, err
 	}
-	calls, err := callsNotPreviewed(recorded, accountAddress, authEntry.Invocation)
+	calls, err := callsNotPreviewed(recorded, accountAddress, "", []authorizedTree{{Invocation: authEntry.Invocation}})
 	if err != nil {
 		if errors.Is(err, ErrAuthEntryInsufficient) {
 			return nil, &types.SimulationRejectedError{
@@ -417,10 +466,20 @@ func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXD
 		}
 		return nil, err
 	}
-	return &types.AuthEntryPreview{
-		TransactionPreview: *mapTransactionPreview(result, accountAddress),
-		CallsNotPreviewed:  calls,
-	}, nil
+	preview := mapTransactionPreview(result, accountAddress)
+	preview.CallsNotPreviewed = calls
+	return preview, nil
+}
+
+// decodeRecordedAuth decodes the auth entries a simulation recorded.
+func decodeRecordedAuth(result *wbtypes.SimulatedStateChanges) ([]xdr.SorobanAuthorizationEntry, error) {
+	recorded := make([]xdr.SorobanAuthorizationEntry, len(result.AuthEntries))
+	for i, encoded := range result.AuthEntries {
+		if err := xdr.SafeUnmarshalBase64(encoded, &recorded[i]); err != nil {
+			return nil, &metrics.UpstreamError{Kind: "invalid_response", Err: fmt.Errorf("decoding simulated auth entry %d: %w", i, err)}
+		}
+	}
+	return recorded, nil
 }
 
 // authEntryRejection returns the "cannot preview" outcome for an unusable auth

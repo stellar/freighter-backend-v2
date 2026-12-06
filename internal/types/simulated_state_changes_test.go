@@ -23,7 +23,8 @@ func TestSimulatedStateChanges_JSONWireContract(t *testing.T) {
 				TokenID:                  "CUSDC", Amount: "5000000",
 			},
 		},
-		Tokens: []types.SimulatedToken{{TokenID: "CUSDC", Code: &code, Issuer: &issuer, Decimals: 7}},
+		Tokens:            []types.SimulatedToken{{TokenID: "CUSDC", Code: &code, Issuer: &issuer, Decimals: 7}},
+		CallsNotPreviewed: []types.CallNotPreviewed{},
 	}
 
 	b, err := json.Marshal(result)
@@ -33,6 +34,8 @@ func TestSimulatedStateChanges_JSONWireContract(t *testing.T) {
 		"state_changes": [
 			{"variant": "BalanceChange", "type": "BALANCE", "reason": "DEBIT", "account_address": "GSENDER", "operation_index": 0, "token_id": "CUSDC", "amount": "5000000"}
 		],
-		"tokens": [{"token_id": "CUSDC", "code": "USDC", "issuer": "GISSUER", "decimals": 7}]
+		"tokens": [{"token_id": "CUSDC", "code": "USDC", "issuer": "GISSUER", "decimals": 7}],
+		"calls_compared": false,
+		"calls_not_previewed": []
 	}`, string(b))
 }

@@ -16,7 +16,7 @@ import (
 // fee row (the only row with no operation index), rows on other accounts, and
 // tokens no remaining row references. Rows are sorted by operation index and
 // keep their order within an operation. The result slices are always non-nil
-// so they encode as [].
+// so they encode as []. The result has no calls not previewed.
 func mapTransactionPreview(r *wbtypes.SimulatedStateChanges, accountAddress string) *types.TransactionPreview {
 	kept := make([]wbtypes.SimulatedStateChangeNode, 0, len(r.StateChanges))
 	for _, sc := range r.StateChanges {
@@ -49,9 +49,11 @@ func mapTransactionPreview(r *wbtypes.SimulatedStateChanges, accountAddress stri
 		})
 	}
 	return &types.TransactionPreview{
-		LatestLedger: r.LatestLedger,
-		StateChanges: stateChanges,
-		Tokens:       tokens,
+		LatestLedger:      r.LatestLedger,
+		StateChanges:      stateChanges,
+		Tokens:            tokens,
+		CallsCompared:     true,
+		CallsNotPreviewed: []types.CallNotPreviewed{},
 	}
 }
 

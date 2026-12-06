@@ -26,30 +26,33 @@ func (e *SimulationRejectedError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
-// TransactionPreview is the preview of an unsubmitted transaction.
-// StateChanges and Tokens are always non-nil.
+// TransactionPreview is the preview of an unsubmitted transaction, or of the
+// call an auth entry allows. StateChanges, Tokens and CallsNotPreviewed are
+// always non-nil.
 type TransactionPreview struct {
 	LatestLedger uint32                 `json:"latest_ledger"`
 	StateChanges []SimulatedStateChange `json:"state_changes"`
 	Tokens       []SimulatedToken       `json:"tokens"`
-}
-
-// AuthEntryPreview is the preview of the call an auth entry allows.
-// CallsNotPreviewed lists the calls the entry allows that the simulation did
-// not use. It is always non-nil.
-type AuthEntryPreview struct {
-	TransactionPreview
+	// CallsCompared reports whether the calls the account is asked to allow
+	// were compared with the simulation. When it is false, CallsNotPreviewed is
+	// empty and says nothing about those calls.
+	CallsCompared bool `json:"calls_compared"`
+	// CallsNotPreviewed lists the calls the account is asked to allow that the
+	// simulation did not use.
 	CallsNotPreviewed []CallNotPreviewed `json:"calls_not_previewed"`
 }
 
 // CallNotPreviewed is one call in an auth entry's tree. Path is its position:
 // empty for the root, then the index of each sub-call on the way down.
-// ContractID and Function are empty for a contract creation.
+// AuthEntryIndex is the entry's index in the operation's auth. It is unset for
+// an auth entry request. ContractID and Function are empty for a contract
+// creation.
 type CallNotPreviewed struct {
-	ContractID string      `json:"contract_id,omitempty"`
-	Function   string      `json:"function,omitempty"`
-	Path       []int       `json:"path"`
-	Effect     *CallEffect `json:"effect,omitempty"`
+	AuthEntryIndex *int        `json:"auth_entry_index,omitempty"`
+	ContractID     string      `json:"contract_id,omitempty"`
+	Function       string      `json:"function,omitempty"`
+	Path           []int       `json:"path"`
+	Effect         *CallEffect `json:"effect,omitempty"`
 }
 
 // Values of CallEffect.Type.

@@ -135,43 +135,68 @@ func hostFunctionFromAuthorizedFunction(function xdr.SorobanAuthorizedFunction) 
 	return xdr.HostFunction{}, fmt.Errorf("%w: unknown authorized function type %d", ErrInvalidAuthEntryXDR, function.Type)
 }
 
-// callsNotPreviewed returns the calls the entry allows that the simulation did
-// not use for accountAddress, depth first. The result is never nil. It returns
-// ErrAuthEntryInsufficient when the simulation used a call the entry lacks.
-func callsNotPreviewed(recorded []xdr.SorobanAuthorizationEntry, accountAddress string, invocation xdr.SorobanAuthorizedInvocation) ([]types.CallNotPreviewed, error) {
-	var used *xdr.SorobanAuthorizedInvocation
+// authorizedTree is one call tree an account is asked to allow.
+type authorizedTree struct {
+	// EntryIndex is the entry's index in the operation's auth, or nil for an
+	// entry that is not part of a transaction.
+	EntryIndex *int
+	Invocation xdr.SorobanAuthorizedInvocation
+}
+
+// callsNotPreviewed returns the calls in authorized that the simulation did
+// not use for accountAddress, tree by tree and depth first. The result is
+// never nil. sourceAccount is the account that source account credentials
+// stand for, or "" when they do not count. It returns ErrAuthEntryInsufficient
+// when the simulation used a call the trees lack.
+func callsNotPreviewed(recorded []xdr.SorobanAuthorizationEntry, accountAddress, sourceAccount string, authorized []authorizedTree) ([]types.CallNotPreviewed, error) {
+	// Each recorded tree is matched to the first unused tree with the same root
+	// call. One authorized tree covers one recorded tree.
+	used := make([]*xdr.SorobanAuthorizedInvocation, len(authorized))
 	for i := range recorded {
-		address, ok := credentialsAddress(recorded[i].Credentials)
+		address, ok := credentialsAddress(recorded[i].Credentials, sourceAccount)
 		if !ok || address != accountAddress {
 			continue
 		}
-		// One signed entry covers one recorded tree.
-		if used != nil {
+		matched := false
+		for j := range authorized {
+			if used[j] != nil {
+				continue
+			}
+			same, err := sameFunction(authorized[j].Invocation.Function, recorded[i].RootInvocation.Function)
+			if err != nil {
+				return nil, err
+			}
+			if same {
+				used[j], matched = &recorded[i].RootInvocation, true
+				break
+			}
+		}
+		if !matched {
 			return nil, ErrAuthEntryInsufficient
 		}
-		used = &recorded[i].RootInvocation
 	}
-	if used != nil {
-		same, err := sameFunction(invocation.Function, used.Function)
+
+	calls := []types.CallNotPreviewed{}
+	for j := range authorized {
+		var err error
+		calls, err = appendCallsNotPreviewed(calls, authorized[j].EntryIndex, authorized[j].Invocation, used[j], []int{})
 		if err != nil {
 			return nil, err
 		}
-		if !same {
-			return nil, ErrAuthEntryInsufficient
-		}
 	}
-	return appendCallsNotPreviewed([]types.CallNotPreviewed{}, invocation, used, []int{})
+	return calls, nil
 }
 
 // appendCallsNotPreviewed walks one call of the entry. used is the recorded
 // call matched with it, or nil. Each recorded sub-call is matched to the first
 // unused sub-call of the entry that makes the same call, as the network does.
-func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entry xdr.SorobanAuthorizedInvocation, used *xdr.SorobanAuthorizedInvocation, path []int) ([]types.CallNotPreviewed, error) {
+func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entryIndex *int, entry xdr.SorobanAuthorizedInvocation, used *xdr.SorobanAuthorizedInvocation, path []int) ([]types.CallNotPreviewed, error) {
 	if used == nil {
 		call, err := newCallNotPreviewed(entry.Function, path)
 		if err != nil {
 			return nil, err
 		}
+		call.AuthEntryIndex = entryIndex
 		calls = append(calls, call)
 	}
 
@@ -201,7 +226,7 @@ func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entry xdr.SorobanAu
 
 	for i, sub := range entry.SubInvocations {
 		var err error
-		calls, err = appendCallsNotPreviewed(calls, sub, matched[i], append(slices.Clone(path), i))
+		calls, err = appendCallsNotPreviewed(calls, entryIndex, sub, matched[i], append(slices.Clone(path), i))
 		if err != nil {
 			return nil, err
 		}
@@ -221,9 +246,12 @@ func sameFunction(a, b xdr.SorobanAuthorizedFunction) (bool, error) {
 	return bytes.Equal(aBytes, bBytes), nil
 }
 
-// credentialsAddress returns the address a recorded entry is for. Source
-// account credentials have none.
-func credentialsAddress(credentials xdr.SorobanCredentials) (string, bool) {
+// credentialsAddress returns the address an entry is for. Source account
+// credentials are for sourceAccount, or for no address when it is "".
+func credentialsAddress(credentials xdr.SorobanCredentials, sourceAccount string) (string, bool) {
+	if credentials.Type == xdr.SorobanCredentialsTypeSorobanCredentialsSourceAccount {
+		return sourceAccount, sourceAccount != ""
+	}
 	var scAddress xdr.ScAddress
 	if address, ok := credentials.GetAddress(); ok {
 		scAddress = address.Address

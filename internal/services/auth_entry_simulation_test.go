@@ -301,7 +301,7 @@ func TestCallsNotPreviewed(t *testing.T) {
 			if tc.entry != nil {
 				entry = *tc.entry
 			}
-			got, err := callsNotPreviewed(tc.recorded, authEntrySigner, entry)
+			got, err := callsNotPreviewed(tc.recorded, authEntrySigner, "", []authorizedTree{{Invocation: entry}})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				return
@@ -320,10 +320,85 @@ func TestCallsNotPreviewed(t *testing.T) {
 			"address v2":             {Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddressV2, AddressV2: &credentials},
 			"address with delegates": {Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddressWithDelegates, AddressWithDelegates: &xdr.SorobanAddressCredentialsWithDelegates{AddressCredentials: credentials}},
 		} {
-			got, err := callsNotPreviewed([]xdr.SorobanAuthorizationEntry{{Credentials: recordedCredentials, RootInvocation: entryInvocation}}, authEntrySigner, entryInvocation)
+			got, err := callsNotPreviewed([]xdr.SorobanAuthorizationEntry{{Credentials: recordedCredentials, RootInvocation: entryInvocation}}, authEntrySigner, "", []authorizedTree{{Invocation: entryInvocation}})
 			require.NoError(t, err, name)
 			assert.Empty(t, got, name)
 		}
+	})
+}
+
+func TestCallsNotPreviewed_Transaction(t *testing.T) {
+	t.Parallel()
+	swap := authEntryInvocation(t, "swap", authEntryInvocation(t, "pull"), authEntryInvocation(t, "claim"))
+	claim := authEntryInvocation(t, "claim")
+	call := func(entryIndex int, function string, path ...int) types.CallNotPreviewed {
+		if path == nil {
+			path = []int{}
+		}
+		return types.CallNotPreviewed{AuthEntryIndex: &entryIndex, ContractID: authEntryContract, Function: function, Path: path}
+	}
+	tree := func(entryIndex int, invocation xdr.SorobanAuthorizedInvocation) authorizedTree {
+		return authorizedTree{EntryIndex: &entryIndex, Invocation: invocation}
+	}
+
+	cases := map[string]struct {
+		authorized []authorizedTree
+		recorded   []xdr.SorobanAuthorizationEntry
+		want       []types.CallNotPreviewed
+		wantErr    error
+	}{
+		"each tree is matched to its own recorded tree": {
+			authorized: []authorizedTree{tree(0, swap), tree(2, claim)},
+			recorded: []xdr.SorobanAuthorizationEntry{
+				recordedAuthEntry(t, authEntrySigner, claim),
+				recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "pull"))),
+			},
+			want: []types.CallNotPreviewed{call(0, "claim", 1)},
+		},
+		"a tree the simulation did not use is listed whole, with its entry index": {
+			authorized: []authorizedTree{tree(0, swap), tree(2, claim)},
+			recorded:   []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, swap)},
+			want:       []types.CallNotPreviewed{call(2, "claim")},
+		},
+		"the same tree twice is used once per recorded tree": {
+			authorized: []authorizedTree{tree(0, claim), tree(1, claim)},
+			recorded:   []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, claim)},
+			want:       []types.CallNotPreviewed{call(1, "claim")},
+		},
+		"source account credentials are the source account's": {
+			authorized: []authorizedTree{tree(0, swap)},
+			recorded:   []xdr.SorobanAuthorizationEntry{sourceAccountAuthEntry(authEntryInvocation(t, "swap", authEntryInvocation(t, "pull")))},
+			want:       []types.CallNotPreviewed{call(0, "claim", 1)},
+		},
+		"a recorded tree no authorized tree starts with": {
+			authorized: []authorizedTree{tree(0, swap)},
+			recorded:   []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, swap), recordedAuthEntry(t, authEntrySigner, claim)},
+			wantErr:    ErrAuthEntryInsufficient,
+		},
+		"a recorded sub-call no authorized tree allows": {
+			authorized: []authorizedTree{tree(0, claim)},
+			recorded:   []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "claim", authEntryInvocation(t, "pull")))},
+			wantErr:    ErrAuthEntryInsufficient,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := callsNotPreviewed(tc.recorded, authEntrySigner, authEntrySigner, tc.authorized)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("source account credentials of another source are ignored", func(t *testing.T) {
+		t.Parallel()
+		got, err := callsNotPreviewed([]xdr.SorobanAuthorizationEntry{sourceAccountAuthEntry(claim)}, authEntrySigner, authEntryOther, []authorizedTree{tree(0, claim)})
+		require.NoError(t, err)
+		assert.Equal(t, []types.CallNotPreviewed{call(0, "claim")}, got)
 	})
 }
 

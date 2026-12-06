@@ -140,9 +140,9 @@ type MockWalletBackendService struct {
 
 	// PreviewAuthEntryResult/Error are returned by PreviewAuthEntry unless
 	// PreviewAuthEntryFunc is set.
-	PreviewAuthEntryResult *types.AuthEntryPreview
+	PreviewAuthEntryResult *types.TransactionPreview
 	PreviewAuthEntryError  error
-	PreviewAuthEntryFunc   func(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error)
+	PreviewAuthEntryFunc   func(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.TransactionPreview, error)
 }
 
 func (m *MockWalletBackendService) Name() string {
@@ -188,7 +188,7 @@ func (m *MockWalletBackendService) PreviewTransaction(ctx context.Context, trans
 }
 
 // PreviewAuthEntry returns a stubbed simulation result.
-func (m *MockWalletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.AuthEntryPreview, error) {
+func (m *MockWalletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.TransactionPreview, error) {
 	if m.PreviewAuthEntryFunc != nil {
 		return m.PreviewAuthEntryFunc(ctx, authEntryXDR, accountAddress, network)
 	}
