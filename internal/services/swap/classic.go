@@ -360,20 +360,17 @@ func (c *ClassicSource) BuildTx(ctx context.Context, req types.SwapBuildRequest)
 		}
 		keys = append(keys, tlKeyB64)
 	}
-	entries, err := c.rpc.GetLedgerEntriesXDR(ctx, keys, req.Network)
-	if err != nil {
-		return "", err
+	// The build must follow the quoted route, so the path is checked, not
+	// trusted, and before the ledger is read. A PathPaymentStrictSendOp path
+	// holds at most five assets; txnbuild does not enforce it and a longer path
+	// encodes but cannot decode.
+	if len(req.Paths) != 1 || len(req.Paths[0].Hops) == 0 || len(req.Paths[0].Hops) > maxClassicPathHops {
+		return "", fmt.Errorf("%w: path", ErrBadRequest)
 	}
-	acctData, ok := entries[acctKeyB64]
-	if !ok {
-		return "", ErrAccountNotFound
+	hops := req.Paths[0].Hops
+	if hops[0].From != req.FromAsset || hops[len(hops)-1].To != req.ToAsset {
+		return "", fmt.Errorf("%w: path", ErrBadRequest)
 	}
-	var data xdr.LedgerEntryData
-	if err = xdr.SafeUnmarshalBase64(acctData, &data); err != nil {
-		return "", err
-	}
-	seq := int64(data.MustAccount().SeqNum)
-
 	fromT, err := from.TxnbuildAsset()
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrBadRequest, err)
@@ -381,16 +378,6 @@ func (c *ClassicSource) BuildTx(ctx context.Context, req types.SwapBuildRequest)
 	toT, err := to.TxnbuildAsset()
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrBadRequest, err)
-	}
-	// The build must follow the quoted route, so the path is checked, not
-	// trusted. A PathPaymentStrictSendOp path holds at most five assets;
-	// txnbuild does not enforce it and a longer path encodes but cannot decode.
-	if len(req.Paths) != 1 || len(req.Paths[0].Hops) == 0 || len(req.Paths[0].Hops) > maxClassicPathHops {
-		return "", fmt.Errorf("%w: path", ErrBadRequest)
-	}
-	hops := req.Paths[0].Hops
-	if hops[0].From != req.FromAsset || hops[len(hops)-1].To != req.ToAsset {
-		return "", fmt.Errorf("%w: path", ErrBadRequest)
 	}
 	var path []txnbuild.Asset
 	for i := 0; i+1 < len(hops); i++ {
@@ -406,6 +393,20 @@ func (c *ClassicSource) BuildTx(ctx context.Context, req types.SwapBuildRequest)
 		}
 		path = append(path, midT)
 	}
+	entries, err := c.rpc.GetLedgerEntriesXDR(ctx, keys, req.Network)
+	if err != nil {
+		return "", err
+	}
+	acctData, ok := entries[acctKeyB64]
+	if !ok {
+		return "", ErrAccountNotFound
+	}
+	var data xdr.LedgerEntryData
+	if err = xdr.SafeUnmarshalBase64(acctData, &data); err != nil {
+		return "", err
+	}
+	seq := int64(data.MustAccount().SeqNum)
+
 	ops := []txnbuild.Operation{}
 	if tlKeyB64 != "" {
 		if _, has := entries[tlKeyB64]; !has {

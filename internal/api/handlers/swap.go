@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"math/big"
 	"net/http"
@@ -49,14 +51,69 @@ func swapBadRequest(msg string) *httperror.HttpError {
 	return httperror.BadRequest(msg, errors.New(msg))
 }
 
-func decodeSwapBody(r *http.Request, dst any) *httperror.HttpError {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+// Bounds on a swap request. A build body echoes the quoted route, and a
+// LI.FI route is decoded from one Stellar transaction, so maxSwapElements
+// (its paths and hops together, each an element of an array) must stay above
+// what mainnet's transaction size limit lets a distribution hold, a few
+// hundred hops; and maxSwapBodyBytes must hold that many fully populated
+// hops.
+const (
+	maxSwapBodyBytes = 256 << 10
+	maxSwapElements  = 1024
+)
+
+// decodeSwapBody bounds decoder work and the structs built, not the bytes
+// held: the auth verifier has already read the whole body, within the
+// server-wide limit, to hash it. Every path and hop is an array element, and
+// json.Unmarshal builds one value per element whatever it is (a null is a
+// zero value), so the body's array elements are counted before it is decoded
+// and a body with too many is refused without building any of them.
+func decodeSwapBody(w http.ResponseWriter, r *http.Request, dst any) *httperror.HttpError {
+	// A declared length over the limit is refused without reading.
+	if r.ContentLength > maxSwapBodyBytes {
+		return httperror.RequestEntityTooLarge("Request body too large", nil)
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSwapBodyBytes))
+	if err != nil {
 		if middleware.IsMaxBytesError(err) {
 			return httperror.RequestEntityTooLarge("Request body too large", err)
 		}
 		return httperror.BadRequest("invalid request body", err)
 	}
+	if countElements(body, maxSwapElements+1) > maxSwapElements {
+		return swapBadRequest("too many paths or hops")
+	}
+	// json.Unmarshal, unlike Decoder.Decode, refuses trailing data.
+	if err := json.Unmarshal(body, dst); err != nil {
+		return httperror.BadRequest("invalid request body", err)
+	}
 	return nil
+}
+
+// countElements counts the elements of every array in b, stopping at limit.
+// A token scan builds no values, so its cost is bounded by the body size.
+func countElements(b []byte, limit int) int {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var inArray []bool // one entry per open container
+	n := 0
+	for n < limit {
+		tok, err := dec.Token()
+		if err != nil {
+			return n
+		}
+		d, isDelim := tok.(json.Delim)
+		if isDelim && (d == ']' || d == '}') {
+			inArray = inArray[:len(inArray)-1]
+			continue
+		}
+		if len(inArray) > 0 && inArray[len(inArray)-1] {
+			n++
+		}
+		if isDelim {
+			inArray = append(inArray, d == '[')
+		}
+	}
+	return n
 }
 
 // unitsFor is the precision an amount is checked at here. A token's decimals
@@ -117,7 +174,7 @@ func (h *SwapHandler) Quotes(w http.ResponseWriter, r *http.Request) error {
 		return herr
 	}
 	var req types.SwapQuoteRequest
-	if herr := decodeSwapBody(r, &req); herr != nil {
+	if herr := decodeSwapBody(w, r, &req); herr != nil {
 		return herr
 	}
 	req.Network = r.URL.Query().Get("network")
@@ -143,7 +200,7 @@ func (h *SwapHandler) Build(w http.ResponseWriter, r *http.Request) error {
 		return herr
 	}
 	var req types.SwapBuildRequest
-	if herr := decodeSwapBody(r, &req); herr != nil {
+	if herr := decodeSwapBody(w, r, &req); herr != nil {
 		return herr
 	}
 	req.Network = r.URL.Query().Get("network")
