@@ -32,6 +32,11 @@ const (
 	settlementUnavailableRecipient = "GBVOVVM5PN7FCLLF3ZQIVSIINWF62GHCHM7R5FDZLKSKGQZS4MGKZWLC"
 )
 
+// verificationMismatchSeed derives the account the fake answers with a
+// tampered deposit address (fakecrossmesh/data.go
+// verificationMismatchRecipient).
+const verificationMismatchSeed = "fake-crossmesh/verification-mismatch"
+
 type CrossChainDepositTestSuite struct {
 	suite.Suite
 	freighterContainer *infrastructure.FreighterBackendContainer
@@ -77,12 +82,19 @@ func (s *CrossChainDepositTestSuite) SetupSuite() {
 	if _, lookupErr := s.rpc.LoadAccount(ctx, s.testnetEnv.USDCIssuer); lookupErr != nil {
 		ops = append(ops, &txnbuild.CreateAccount{Destination: s.testnetEnv.USDCIssuer, Amount: "100"})
 	}
+	// The mismatch account has a fixed key, so it also outlives a run.
+	mismatch, ok := keypair.Master(verificationMismatchSeed).(*keypair.Full)
+	s.Require().True(ok)
+	if _, lookupErr := s.rpc.LoadAccount(ctx, mismatch.Address()); lookupErr != nil {
+		ops = append(ops, &txnbuild.CreateAccount{Destination: mismatch.Address(), Amount: "100"})
+	}
 	s.submit(root, ops)
 	usdc := txnbuild.CreditAsset{Code: "USDC", Issuer: s.testnetEnv.USDCIssuer}.MustToChangeTrustAsset()
 	s.submit(trustlined, []txnbuild.Operation{
 		&txnbuild.ChangeTrust{Line: usdc},
 		&txnbuild.ChangeTrust{Line: usdc, SourceAccount: s.noAddress},
-	}, noAddress)
+		&txnbuild.ChangeTrust{Line: usdc, SourceAccount: mismatch.Address()},
+	}, noAddress, mismatch)
 }
 
 // submit signs ops from source (plus any extra signers) and waits for the
@@ -224,6 +236,12 @@ func (s *CrossChainDepositTestSuite) TestAddress_TR8_TR18_TR19_TR20to26_TR28_Cre
 
 	status, body = s.getAddress(s.baseURL, s.trustlined)
 	s.Require().Equal(created, s.requireDerivedAddress(status, body, s.trustlined))
+}
+
+func (s *CrossChainDepositTestSuite) TestAddress_TR24_TamperedAddressReturns502() {
+	account := keypair.Master(verificationMismatchSeed).Address()
+	status, body := s.postAddress(s.baseURL, account, "TESTNET")
+	s.requireErrorCode(status, body, http.StatusBadGateway, "verification_failed")
 }
 
 func (s *CrossChainDepositTestSuite) TestAddress_TR10_LookupWithoutAddressReturns404() {

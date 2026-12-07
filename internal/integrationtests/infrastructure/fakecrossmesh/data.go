@@ -30,6 +30,13 @@ func chains() []map[string]any {
 	}
 }
 
+// verificationMismatchRecipient gets a deposit address that does not match
+// the CREATE2 derivation (see createDepositAddress), so the backend's
+// verification_failed path runs end to end. It is the address of
+// keypair.Master("fake-crossmesh/verification-mismatch"); the suite derives
+// the same keypair to open its USDC trustline.
+const verificationMismatchRecipient = "GCWKTJT5GWILFHPS7USZ2WYUP62C5NXDGWCEOI26K4JIS2Z4W35WJQIY"
+
 // unavailableSettlementID answers 500 (see getSettlement).
 const unavailableSettlementID = "stl_unavailable"
 

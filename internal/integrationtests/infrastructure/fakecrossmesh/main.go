@@ -58,7 +58,8 @@ func (s *server) getChains(w http.ResponseWriter, _ *http.Request) {
 
 // createDepositAddress is get-or-create keyed by recipient. A new address
 // takes the next index, starting at 0, and is derived from the testnet
-// contracts exactly as the factory does.
+// contracts exactly as the factory does, except for
+// verificationMismatchRecipient.
 func (s *server) createDepositAddress(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Recipient     string `json:"recipient"`
@@ -76,7 +77,13 @@ func (s *server) createDepositAddress(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		env, _ := services.CrossMeshEnvFor(types.TESTNET)
 		index := uint64(len(s.addresses))
-		address, err := services.ComputeDepositAddress(body.Recipient, index, body.Speed == "fast", env.Factory, env.Implementation)
+		derivedIndex := index
+		if body.Recipient == verificationMismatchRecipient {
+			// Answer with the address of another index, as a tampered
+			// upstream would.
+			derivedIndex++
+		}
+		address, err := services.ComputeDepositAddress(body.Recipient, derivedIndex, body.Speed == "fast", env.Factory, env.Implementation)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 			return
