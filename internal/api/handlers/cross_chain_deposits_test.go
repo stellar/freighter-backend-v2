@@ -122,6 +122,26 @@ func TestDeposits_TR15_RejectsNonGAccounts(t *testing.T) {
 	}
 }
 
+// A history long enough to never finish loading (for example, spam of tiny
+// transfers) is cut to the newest pages; Cross Mesh lists newest first.
+func TestDeposits_ReadsAtMostFivePages(t *testing.T) {
+	f := newCCFixture(t)
+	f.pages = map[string]*types.CrossMeshDepositPage{}
+	for i := range 6 {
+		cursor := ""
+		if i > 0 {
+			cursor = fmt.Sprintf("cur_%d", i)
+		}
+		f.pages[cursor] = &types.CrossMeshDepositPage{
+			Data:    []types.CrossMeshDeposit{ccDeposit(fmt.Sprintf("dep_%d", i), "confirmed", "2026-11-01T10:00:00Z")},
+			HasMore: true, NextCursor: strPtr(fmt.Sprintf("cur_%d", i+1)),
+		}
+	}
+
+	assert.Len(t, f.depositRows(t), 5)
+	assert.Len(t, f.listCursors, 5)
+}
+
 func TestDeposits_TR35_NewestFirstWithTiebreak(t *testing.T) {
 	f := newCCFixture(t)
 	f.pages = map[string]*types.CrossMeshDepositPage{

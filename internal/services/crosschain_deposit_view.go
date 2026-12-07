@@ -20,6 +20,11 @@ import (
 // crossMeshDepositsPageLimit is the largest page GET /v1/deposits serves.
 const crossMeshDepositsPageLimit = 100
 
+// crossMeshDepositsMaxPages bounds the pages read for one account, so a
+// history padded with tiny transfers still loads. Cross Mesh lists newest
+// first, so the newest 500 deposits are kept.
+const crossMeshDepositsMaxPages = 5
+
 // DepositRow is one deposit in the deposits view. Amounts are base-unit
 // strings.
 type DepositRow struct {
@@ -117,14 +122,15 @@ func (s *CrossChainDepositService) depositsAndSettlements(ctx context.Context, n
 	return deposits, settlements, nil
 }
 
-// listDeposits follows next_cursor to the last page, then orders the
+// listDeposits follows next_cursor for at most crossMeshDepositsMaxPages
+// pages (the newest deposits), then orders the
 // deposits by created_at descending, ties broken by deposit_id descending
 // (D10). created_at is compared as a time: RFC 3339 strings with different
 // fractional-second lengths do not sort as text.
 func (s *CrossChainDepositService) listDeposits(ctx context.Context, network, account string) ([]types.CrossMeshDeposit, error) {
 	var deposits []types.CrossMeshDeposit
 	cursor := ""
-	for {
+	for range crossMeshDepositsMaxPages {
 		page, err := s.crossMesh.ListDeposits(ctx, network, account, cursor, crossMeshDepositsPageLimit)
 		if err != nil {
 			return nil, err
