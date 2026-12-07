@@ -93,12 +93,12 @@ func TestSwap_RequiresToken(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, path+"?network=PUBLIC", strings.NewReader(swapQuoteBody("send", "XLM", swapUSDC, "10")))
 		err := call(httptest.NewRecorder(), req)
 		require.Error(t, err, path)
-		assert.Equal(t, http.StatusUnauthorized, statusOf(t, err), path)
+		assert.Equal(t, http.StatusUnauthorized, swapStatusOf(t, err), path)
 	}
 	assert.Zero(t, f.calls)
 }
 
-func statusOf(t *testing.T, err error) int {
+func swapStatusOf(t *testing.T, err error) int {
 	t.Helper()
 	var he *httperror.HttpError
 	require.ErrorAs(t, err, &he)
@@ -160,7 +160,7 @@ func TestSwapQuotes_Validation(t *testing.T) {
 			f := &fakeSwapService{}
 			_, err := doQuotes(NewSwapHandler(f), tc.network, tc.body)
 			require.Error(t, err)
-			assert.Equal(t, http.StatusBadRequest, statusOf(t, err))
+			assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
 			assert.Zero(t, f.calls)
 		})
 	}
@@ -197,7 +197,7 @@ func TestSwapQuotes_ErrorMapping(t *testing.T) {
 			f := &fakeSwapService{quoteErr: tc.err}
 			_, err := doQuotes(NewSwapHandler(f), "PUBLIC", swapQuoteBody("send", "XLM", swapUSDC, "10"))
 			require.Error(t, err)
-			assert.Equal(t, tc.want, statusOf(t, err))
+			assert.Equal(t, tc.want, swapStatusOf(t, err))
 		})
 	}
 }
@@ -209,7 +209,7 @@ func TestSwapQuotes_BodyTooLarge(t *testing.T) {
 	req.Body = http.MaxBytesReader(rr, req.Body, 5)
 	err := NewSwapHandler(&fakeSwapService{}).Quotes(rr, signedIn(req))
 	require.Error(t, err)
-	assert.Equal(t, http.StatusRequestEntityTooLarge, statusOf(t, err))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, swapStatusOf(t, err))
 }
 
 func TestSwapBuild_Success(t *testing.T) {
@@ -247,7 +247,7 @@ func TestSwapBuild_Validation(t *testing.T) {
 			f := &fakeSwapService{}
 			_, err := doBuild(NewSwapHandler(f), "TESTNET", body)
 			require.Error(t, err)
-			assert.Equal(t, http.StatusBadRequest, statusOf(t, err))
+			assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
 			assert.Zero(t, f.calls)
 		})
 	}
@@ -265,7 +265,7 @@ func TestSwapBuild_Slippage(t *testing.T) {
 			f := &fakeSwapService{}
 			_, err := doBuild(NewSwapHandler(f), "TESTNET", withSlippage(v))
 			require.Error(t, err)
-			assert.Equal(t, http.StatusBadRequest, statusOf(t, err))
+			assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
 			assert.Contains(t, err.Error(), "invalid slippage")
 			assert.Zero(t, f.calls)
 		})
@@ -284,7 +284,7 @@ func TestSwapBuild_Slippage(t *testing.T) {
 		f := &fakeSwapService{}
 		_, err := doBuild(NewSwapHandler(f), "TESTNET", strings.Replace(good, `,"slippage":"1"`, "", 1))
 		require.Error(t, err)
-		assert.Equal(t, http.StatusBadRequest, statusOf(t, err))
+		assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
 		assert.Contains(t, err.Error(), "invalid slippage")
 		assert.Zero(t, f.calls)
 	})
@@ -302,7 +302,7 @@ func TestSwapBuild_Timeout(t *testing.T) {
 			f := &fakeSwapService{}
 			_, err := doBuild(NewSwapHandler(f), "TESTNET", withTimeout(v))
 			require.Error(t, err)
-			assert.Equal(t, http.StatusBadRequest, statusOf(t, err))
+			assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
 			assert.Contains(t, err.Error(), "invalid timeout")
 			assert.Zero(t, f.calls)
 		})
@@ -354,7 +354,7 @@ func TestSwapBuild_ErrorMapping(t *testing.T) {
 			f := &fakeSwapService{buildErr: tc.err}
 			_, err := doBuild(NewSwapHandler(f), "TESTNET", swapBuildBody("XLM", swapUSDC, "10"))
 			require.Error(t, err)
-			assert.Equal(t, tc.want, statusOf(t, err))
+			assert.Equal(t, tc.want, swapStatusOf(t, err))
 		})
 	}
 }
