@@ -110,7 +110,7 @@ At this time, the backend does not send requests to Cross Mesh.
 | D7 | The backend is stateless. Redis is only a cache. If Redis fails, the backend continues without it, as the prices service does. There is no Postgres and no poller. |
 | D8 | The integration tests use one fake Cross Mesh image and four scenarios. The scenarios are the happy path, a lookup with no deposit address, a two-round settlement, and one upstream 5xx. The handler test against the real service covers the 409 when all chains are suspended. |
 | D9 | There are two caches. The backend caches chains for 60s for each network, with no stale fallback. Thus, if an outage is longer than 60s, the routes return 502. The backend caches each completed settlement for 24h by its id. A completed settlement has non-null `delivery` and `fees.cctp_fee`. The backend caches nothing else. |
-| D10 | The deposits route requests `limit=100` and uses `next_cursor` to read all pages. It sorts by `created_at` descending, with `deposit_id` descending as the tiebreak. Each upstream call has a 10s timeout, and each route has an 8s handler deadline. The deadline is 2s less than the 10s server write timeout, so that the error response can get to the client. If one of the two occurs, the route returns 504 `upstream_timeout`. |
+| D10 | The deposits route requests `limit=100` and uses `next_cursor` to read a maximum of 5 pages (the 500 newest deposits). Cross Mesh lists the newest deposits first. It sorts by `created_at` descending, with `deposit_id` descending as the tiebreak. Each upstream call has a 10s timeout, and each route has an 8s handler deadline. The deadline is 2s less than the 10s server write timeout, so that the error response can get to the client. If one of the two occurs, the route returns 504 `upstream_timeout`. |
 | D11 | Twelve error codes are in the table below. The backend maps unknown upstream codes by HTTP (Hypertext Transfer Protocol) status. The error extras contain the Cross Mesh `request_id`. The code `request_canceled` (503) is for a client that disconnects before the answer is ready. The backend does not log `request_canceled` as an error. |
 | D12 | Each response uses a `{"data": …}` envelope. Amounts stay as base-unit strings with `decimals`. |
 | D13 | For metrics, the Cross Mesh service in the backend uses the current service-call metrics. The design adds one counter, `verification_failures{network}`. This design has no alert rules. |
@@ -308,8 +308,9 @@ own release (TR-23).
 
 ### Deposits view rules
 
-**List order.** The backend requests `limit=100` and uses `next_cursor` to read all pages.
-It sorts by `created_at` descending, then by `deposit_id` descending (TR-35).
+**List order.** The backend requests `limit=100` and uses `next_cursor` to read a maximum of
+5 pages (the 500 newest deposits). Thus, a history with many small transfers does not stop
+the list from loading. It sorts by `created_at` descending, then by `deposit_id` descending (TR-35).
 
 **`user_state` (TR-36, TR-37).**
 
@@ -444,6 +445,10 @@ The deployment adds a second Traefik `Middleware`,
 adds an `HTTPRoute` rule for PathPrefix `/api/v1/cross-chain-deposit` that references it.
 The host-wide rule does not change.
 
+A third Traefik `Middleware`, `inFlightReq: {amount: 2}` for each client IP, is on the same
+rule. One client can thus have a maximum of 2 open cross-chain requests. Each deposits
+request reads a maximum of 5 deposit pages.
+
 At this time, this change is only on dev. Staging and production get the same change when
 we promote the feature. The numbers will change when Cross Mesh states a per-key rate.
 
@@ -476,7 +481,7 @@ each TR. The requirements document has the exact text.
 | TR-26 | Same deposit address each time | Upstream get-or-create and lookup return the one deposit address for each recipient |
 | TR-28 | Full deposit address in EIP-55 | The route returns the calculated EIP-55 string |
 | TR-34 | Estimated delivery for each chain | `estimated_delivery_seconds` from `speeds.standard`, nullable |
-| TR-35 | Each deposit, newest first | All pages, `created_at` desc, `deposit_id` desc |
+| TR-35 | Each deposit, newest first | The 500 newest deposits, `created_at` desc, `deposit_id` desc. Held dust is not shown (see Known gaps) |
 | TR-36 | Map each deposit to one user state | `user_state` table above |
 | TR-37 | Unknown status or reason is Pending | Goes to `pending` |
 | TR-38 | Amount, source chain, user state, recorded time | `amount`, `decimals`, `source_chain`, `user_state`, `created_at` |
@@ -561,6 +566,13 @@ other change is necessary.
 - **TR-23 ruling (it blocks the merge of this document).** Accept the backend meaning, or
   add an explicit TR for address verification in the client.
 - **TR-48.** Please agree that the client satisfies TR-48 from its own balances.
+- **TR-35 and TR-36: two deviations.** Please accept them, or change the TRs.
+  - The deposits route shows the 500 newest deposits only. Older deposits do not show.
+  - The deposits route does not show a `held` `below_minimum` deposit that is less than
+    1% of the chain minimum (dust). Any person can send dust to a deposit address, and
+    the row tells the user to send more USDC. The dust is still in the TR-49 sum, because
+    Cross Mesh also counts it to the minimum. TR-39 does not change, because only held
+    rows are hidden.
 - Three statements in the requirements do not agree with the current Cross Mesh API:
   - §2 "the API issues standard addresses only": fast mode exists, and the create request
     must have `speed`.
@@ -604,7 +616,9 @@ other change is necessary.
   (JSON Web Token) `sub` is an auth key, not the Stellar account. Thus, any caller can read
   the deposit list of any account, or cause the creation of a deposit address. The edge
   rate limit controls the volume, not the access.
-- **Alert thresholds and rate-limit numbers**, when Cross Mesh states a per-key rate.
+- **Alert thresholds and rate-limit numbers**, when Cross Mesh states a per-key rate. Then,
+  also think about a limit on all Cross Mesh calls from the backend. The edge counts
+  requests from clients, not the upstream calls that each request makes.
 - **Mainnet contract addresses and API key**, which turn on pubnet.
 - **Move the testnet API key** from the dev deployment env into AWS (Amazon Web Services)
   Secrets Manager (`wallet-eng-dev/freighter-backend-v2-dev`) before staging. The
