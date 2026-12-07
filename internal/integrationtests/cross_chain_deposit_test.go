@@ -154,7 +154,10 @@ func (s *CrossChainDepositTestSuite) requireErrorCode(status int, body string, w
 }
 
 // requireDerivedAddress asserts a 200 address response carries the address
-// derived locally for account at the response's index, in EIP-55 form.
+// derived for account at the response's index, in EIP-55 form. The fake
+// derives addresses the same way, so this checks the wiring only; the
+// derivation is pinned by Cross Mesh's published vectors in
+// internal/services/crossmesh_verify_test.go.
 func (s *CrossChainDepositTestSuite) requireDerivedAddress(status int, body, account string) string {
 	s.Require().Equal(http.StatusOK, status, "body: %s", body)
 	var envelope struct {
