@@ -53,6 +53,7 @@ type ApiServer struct {
 	tokenStatsService    types.TokenStatsService
 	swapService          types.SwapService
 	assetSearchService   types.AssetSearchService
+	crossChainDeposit    *services.CrossChainDepositService
 	registry             *prometheus.Registry
 	appMetrics           *metrics.Metrics
 	authMode             auth.Mode
@@ -197,6 +198,11 @@ func (s *ApiServer) initServices() error {
 		MaxLimit:      s.cfg.AssetSearchConfig.MaxLimit,
 	}, s.appMetrics.Prices)
 
+	s.crossChainDeposit = services.NewCrossChainDepositService(
+		services.NewCrossMeshService(s.cfg.CrossMeshConfig, s.appMetrics.Service),
+		s.rpcService, s.redis, s.cfg.CrossMeshConfig, s.appMetrics.CrossChain,
+	)
+
 	return nil
 }
 
@@ -286,7 +292,7 @@ func (s *ApiServer) routes() ([]route, error) {
 	protocolsHandler := handlers.NewProtocolsHandler(s.cfg.AppConfig.ProtocolsConfigPath)
 	collectiblesHandler := handlers.NewCollectiblesHandler(s.rpcService, s.cfg.AppConfig.MeridianPayTreasureHuntAddress, s.cfg.AppConfig.MeridianPayTreasurePoapAddress, s.cfg.AppConfig.MeridianPayStellarHouseAddress, s.cfg.RpcConfig.MaxConcurrentRPCCalls)
 	ledgerKeyAccountsHandler := handlers.NewLedgerKeyAccountHandler(s.rpcService, s.cfg.AppConfig.MaxLedgerKeyAddresses)
-	featureFlagsHandler := handlers.NewFeatureFlagsHandler()
+	featureFlagsHandler := handlers.NewFeatureFlagsHandler(services.CrossMeshConfiguredNetworks(s.cfg.CrossMeshConfig))
 	accountBalancesHandler := handlers.NewAccountBalancesHandler(s.walletBackendService, s.cfg.AppConfig.MaxBalanceAddresses)
 	tokenPricesHandler := handlers.NewTokenPricesHandler(s.pricesService, s.cfg.PricesConfig.MaxTokensPerRequest, s.appMetrics.Prices)
 	tokenPriceHistoryHandler := handlers.NewTokenPriceHistoryHandler(s.priceHistoryService)
@@ -314,6 +320,7 @@ func (s *ApiServer) routes() ([]route, error) {
 		userReader = users.NewStore(s.dbPool)
 	}
 	userHandler := handlers.NewUserHandler(userReader)
+	crossChainDepositHandler := handlers.NewCrossChainDepositHandler(s.crossChainDeposit)
 
 	return []route{
 		// Health/liveness/readiness probes: gated=false, registered BARE — never
@@ -371,6 +378,13 @@ func (s *ApiServer) routes() ([]route, error) {
 		// pins it to auth.Required. 404 until the source is linked. See
 		// handlers.UserHandler.
 		{http.MethodGet, "/api/v1/user", handlers.CustomHandler(userHandler.GetUser), true, true, true},
+		// Cross-chain deposits via Cross Mesh. The chains list is public
+		// reference data; the address routes act on an account. Always
+		// registered: a network without a configured Cross Mesh environment
+		// answers 404 network_not_supported from the handler.
+		{http.MethodGet, "/api/v1/cross-chain-deposit/chains", handlers.CustomHandler(crossChainDepositHandler.GetChains), false, false, true},
+		{http.MethodPost, "/api/v1/cross-chain-deposit/addresses", handlers.CustomHandler(crossChainDepositHandler.CreateAddress), true, false, true},
+		{http.MethodGet, "/api/v1/cross-chain-deposit/accounts/{account}/address", handlers.CustomHandler(crossChainDepositHandler.LookupAddress), true, false, true},
 	}, nil
 }
 
