@@ -97,10 +97,7 @@ func (s *CrossChainDepositService) ListDeposits(ctx context.Context, network, ac
 	if err = attributeFees(rows, settlements); err != nil {
 		return nil, err
 	}
-	if err = s.addRemainingToMinimum(ctx, network, rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return s.addRemainingToMinimum(ctx, network, rows)
 }
 
 func isSettlementNotFound(err error) bool {
@@ -375,8 +372,11 @@ func isBelowMinimum(r DepositRow) bool {
 // addRemainingToMinimum sets remaining_to_minimum on held below_minimum rows
 // (TR-49): the chain's min_settlement_amount minus every held deposit on that
 // chain, or null when nothing remains. Chains are fetched only when such a
-// row exists.
-func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, network string, rows []DepositRow) error {
+// row exists. It returns rows without held below_minimum dust (under 1% of
+// the chain minimum): anyone can send dust to an address, and the row would
+// ask the user for money. Dust still counts in the sum, as it does for Cross
+// Mesh.
+func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, network string, rows []DepositRow) ([]DepositRow, error) {
 	held := map[string]*big.Int{}
 	needed := false
 	for _, r := range rows {
@@ -387,18 +387,19 @@ func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, ne
 			held[r.SourceChain] = new(big.Int)
 		}
 		if err := addAmount(held[r.SourceChain], r.Amount); err != nil {
-			return err
+			return nil, err
 		}
 		needed = needed || isBelowMinimum(r)
 	}
 	if !needed {
-		return nil
+		return rows, nil
 	}
 
 	chains, err := s.GetChains(ctx, network)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	dust := make([]bool, len(rows))
 	for i := range rows {
 		if rows[i].Status != "held" {
 			continue
@@ -410,19 +411,30 @@ func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, ne
 			// Every held row is in the sum, so each must share the chain's
 			// decimals or the sum mixes units (TR-47).
 			if c.Decimals != rows[i].Decimals {
-				return fmt.Errorf("chain %s decimals %d disagree with deposit %s decimals %d", c.Chain, c.Decimals, rows[i].DepositID, rows[i].Decimals)
+				return nil, fmt.Errorf("chain %s decimals %d disagree with deposit %s decimals %d", c.Chain, c.Decimals, rows[i].DepositID, rows[i].Decimals)
 			}
 			if !isBelowMinimum(rows[i]) {
 				continue
 			}
 			remaining := new(big.Int)
 			if err = addAmount(remaining, c.MinSettlementAmount); err != nil {
-				return err
+				return nil, err
 			}
+			amount := new(big.Int)
+			if err = addAmount(amount, rows[i].Amount); err != nil {
+				return nil, err
+			}
+			dust[i] = amount.Mul(amount, big.NewInt(100)).Cmp(remaining) < 0
 			if remaining.Sub(remaining, held[c.Chain]).Sign() > 0 {
 				rows[i].RemainingToMinimum = &DepositAmount{Amount: remaining.String(), Decimals: c.Decimals}
 			}
 		}
 	}
-	return nil
+	visible := rows[:0]
+	for i, r := range rows {
+		if !dust[i] {
+			visible = append(visible, r)
+		}
+	}
+	return visible, nil
 }

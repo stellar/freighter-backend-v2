@@ -393,6 +393,25 @@ func TestDeposits_TR49_RemainingToMinimum(t *testing.T) {
 		assert.Equal(t, 1, f.chainsCalls)
 	})
 
+	t.Run("held dust is hidden but still counted", func(t *testing.T) {
+		f := newCCFixture(t)
+		// polygon-amoy min 1000000, so dust is under 10000.
+		tiny := ccDeposit("dep_tiny", "completed", "2026-11-01T08:00:00Z")
+		tiny.Amount = "1"
+		f.onePage(
+			ccHeld("dep_1", "below_minimum", "300000", "polygon-amoy"),
+			ccHeld("dep_dust", "below_minimum", "9999", "polygon-amoy"),
+			ccHeld("dep_edge", "below_minimum", "10000", "polygon-amoy"),
+			tiny,
+		)
+
+		rows := ccRowsByID(f.depositRows(t))
+		assert.NotContains(t, rows, "dep_dust", "third-party dust must not ask the user for money")
+		assert.Contains(t, rows, "dep_edge", "exactly 1% of the minimum is shown")
+		assert.Contains(t, rows, "dep_tiny", "only held rows are hidden")
+		assert.Equal(t, map[string]any{"amount": "680001", "decimals": float64(6)}, rows["dep_1"]["remaining_to_minimum"])
+	})
+
 	t.Run("chains are not fetched without a below_minimum row", func(t *testing.T) {
 		f := newCCFixture(t)
 		f.onePage(ccHeld("dep_1", "recipient_not_ready", "200000", "polygon-amoy"))
