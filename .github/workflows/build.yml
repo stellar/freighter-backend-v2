@@ -17,6 +17,10 @@ permissions:
 env:
   SLACK_CHANNEL: ext-freighter-builds
 
+# This workflow does not use the Actions cache. Block all cache access to
+# prevent cache poisoning.
+cache-mode: none
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
