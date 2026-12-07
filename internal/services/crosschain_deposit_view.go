@@ -20,6 +20,11 @@ import (
 // crossMeshDepositsPageLimit is the largest page GET /v1/deposits serves.
 const crossMeshDepositsPageLimit = 100
 
+// crossMeshDepositsMaxPages bounds the pages read for one account, so a
+// history padded with tiny transfers still loads. Cross Mesh lists newest
+// first, so the newest 500 deposits are kept.
+const crossMeshDepositsMaxPages = 5
+
 // DepositRow is one deposit in the deposits view. Amounts are base-unit
 // strings.
 type DepositRow struct {
@@ -92,10 +97,7 @@ func (s *CrossChainDepositService) ListDeposits(ctx context.Context, network, ac
 	if err = attributeFees(rows, settlements); err != nil {
 		return nil, err
 	}
-	if err = s.addRemainingToMinimum(ctx, network, rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return s.addRemainingToMinimum(ctx, network, rows)
 }
 
 func isSettlementNotFound(err error) bool {
@@ -117,14 +119,15 @@ func (s *CrossChainDepositService) depositsAndSettlements(ctx context.Context, n
 	return deposits, settlements, nil
 }
 
-// listDeposits follows next_cursor to the last page, then orders the
+// listDeposits follows next_cursor for at most crossMeshDepositsMaxPages
+// pages (the newest deposits), then orders the
 // deposits by created_at descending, ties broken by deposit_id descending
 // (D10). created_at is compared as a time: RFC 3339 strings with different
 // fractional-second lengths do not sort as text.
 func (s *CrossChainDepositService) listDeposits(ctx context.Context, network, account string) ([]types.CrossMeshDeposit, error) {
 	var deposits []types.CrossMeshDeposit
 	cursor := ""
-	for {
+	for range crossMeshDepositsMaxPages {
 		page, err := s.crossMesh.ListDeposits(ctx, network, account, cursor, crossMeshDepositsPageLimit)
 		if err != nil {
 			return nil, err
@@ -369,8 +372,11 @@ func isBelowMinimum(r DepositRow) bool {
 // addRemainingToMinimum sets remaining_to_minimum on held below_minimum rows
 // (TR-49): the chain's min_settlement_amount minus every held deposit on that
 // chain, or null when nothing remains. Chains are fetched only when such a
-// row exists.
-func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, network string, rows []DepositRow) error {
+// row exists. It returns rows without held below_minimum dust (under 1% of
+// the chain minimum): anyone can send dust to an address, and the row would
+// ask the user for money. Dust still counts in the sum, as it does for Cross
+// Mesh.
+func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, network string, rows []DepositRow) ([]DepositRow, error) {
 	held := map[string]*big.Int{}
 	needed := false
 	for _, r := range rows {
@@ -381,18 +387,19 @@ func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, ne
 			held[r.SourceChain] = new(big.Int)
 		}
 		if err := addAmount(held[r.SourceChain], r.Amount); err != nil {
-			return err
+			return nil, err
 		}
 		needed = needed || isBelowMinimum(r)
 	}
 	if !needed {
-		return nil
+		return rows, nil
 	}
 
 	chains, err := s.GetChains(ctx, network)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	dust := make([]bool, len(rows))
 	for i := range rows {
 		if rows[i].Status != "held" {
 			continue
@@ -404,19 +411,30 @@ func (s *CrossChainDepositService) addRemainingToMinimum(ctx context.Context, ne
 			// Every held row is in the sum, so each must share the chain's
 			// decimals or the sum mixes units (TR-47).
 			if c.Decimals != rows[i].Decimals {
-				return fmt.Errorf("chain %s decimals %d disagree with deposit %s decimals %d", c.Chain, c.Decimals, rows[i].DepositID, rows[i].Decimals)
+				return nil, fmt.Errorf("chain %s decimals %d disagree with deposit %s decimals %d", c.Chain, c.Decimals, rows[i].DepositID, rows[i].Decimals)
 			}
 			if !isBelowMinimum(rows[i]) {
 				continue
 			}
 			remaining := new(big.Int)
 			if err = addAmount(remaining, c.MinSettlementAmount); err != nil {
-				return err
+				return nil, err
 			}
+			amount := new(big.Int)
+			if err = addAmount(amount, rows[i].Amount); err != nil {
+				return nil, err
+			}
+			dust[i] = amount.Mul(amount, big.NewInt(100)).Cmp(remaining) < 0
 			if remaining.Sub(remaining, held[c.Chain]).Sign() > 0 {
 				rows[i].RemainingToMinimum = &DepositAmount{Amount: remaining.String(), Decimals: c.Decimals}
 			}
 		}
 	}
-	return nil
+	visible := rows[:0]
+	for i, r := range rows {
+		if !dust[i] {
+			visible = append(visible, r)
+		}
+	}
+	return visible, nil
 }

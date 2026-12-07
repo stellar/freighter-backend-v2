@@ -122,6 +122,26 @@ func TestDeposits_TR15_RejectsNonGAccounts(t *testing.T) {
 	}
 }
 
+// A history long enough to never finish loading (for example, spam of tiny
+// transfers) is cut to the newest pages; Cross Mesh lists newest first.
+func TestDeposits_ReadsAtMostFivePages(t *testing.T) {
+	f := newCCFixture(t)
+	f.pages = map[string]*types.CrossMeshDepositPage{}
+	for i := range 6 {
+		cursor := ""
+		if i > 0 {
+			cursor = fmt.Sprintf("cur_%d", i)
+		}
+		f.pages[cursor] = &types.CrossMeshDepositPage{
+			Data:    []types.CrossMeshDeposit{ccDeposit(fmt.Sprintf("dep_%d", i), "confirmed", "2026-11-01T10:00:00Z")},
+			HasMore: true, NextCursor: strPtr(fmt.Sprintf("cur_%d", i+1)),
+		}
+	}
+
+	assert.Len(t, f.depositRows(t), 5)
+	assert.Len(t, f.listCursors, 5)
+}
+
 func TestDeposits_TR35_NewestFirstWithTiebreak(t *testing.T) {
 	f := newCCFixture(t)
 	f.pages = map[string]*types.CrossMeshDepositPage{
@@ -371,6 +391,25 @@ func TestDeposits_TR49_RemainingToMinimum(t *testing.T) {
 		assert.Nil(t, rows["dep_3"]["remaining_to_minimum"])
 		assert.Nil(t, rows["dep_4"]["remaining_to_minimum"], "zero remaining is null")
 		assert.Equal(t, 1, f.chainsCalls)
+	})
+
+	t.Run("held dust is hidden but still counted", func(t *testing.T) {
+		f := newCCFixture(t)
+		// polygon-amoy min 1000000, so dust is under 10000.
+		tiny := ccDeposit("dep_tiny", "completed", "2026-11-01T08:00:00Z")
+		tiny.Amount = "1"
+		f.onePage(
+			ccHeld("dep_1", "below_minimum", "300000", "polygon-amoy"),
+			ccHeld("dep_dust", "below_minimum", "9999", "polygon-amoy"),
+			ccHeld("dep_edge", "below_minimum", "10000", "polygon-amoy"),
+			tiny,
+		)
+
+		rows := ccRowsByID(f.depositRows(t))
+		assert.NotContains(t, rows, "dep_dust", "third-party dust must not ask the user for money")
+		assert.Contains(t, rows, "dep_edge", "exactly 1% of the minimum is shown")
+		assert.Contains(t, rows, "dep_tiny", "only held rows are hidden")
+		assert.Equal(t, map[string]any{"amount": "680001", "decimals": float64(6)}, rows["dep_1"]["remaining_to_minimum"])
 	})
 
 	t.Run("chains are not fetched without a below_minimum row", func(t *testing.T) {
