@@ -18,6 +18,11 @@ func TestIntegrationTests(t *testing.T) {
 	containers := infrastructure.NewSharedContainers(t)
 	defer containers.Cleanup(context.Background())
 
+	t.Run("SchemaTestSuite", func(t *testing.T) {
+		suite.Run(t, &SchemaTestSuite{
+			appPostgresContainer: containers.AppPostgresContainer,
+		})
+	})
 	t.Run("ProtocolsTestSuite", func(t *testing.T) {
 		suite.Run(t, &ProtocolsTestSuite{
 			freighterContainer: containers.FreighterContainer,
@@ -35,6 +40,17 @@ func TestIntegrationTests(t *testing.T) {
 	})
 	t.Run("LedgerKeyAccountsTestSuite", func(t *testing.T) {
 		suite.Run(t, &LedgerKeyAccountsTestSuite{
+			freighterContainer: containers.FreighterContainer,
+		})
+	})
+	t.Run("UserLinkTestSuite", func(t *testing.T) {
+		suite.Run(t, &UserLinkTestSuite{
+			freighterContainer:   containers.FreighterContainer,
+			appPostgresContainer: containers.AppPostgresContainer,
+		})
+	})
+	t.Run("UserTestSuite", func(t *testing.T) {
+		suite.Run(t, &UserTestSuite{
 			freighterContainer: containers.FreighterContainer,
 		})
 	})
