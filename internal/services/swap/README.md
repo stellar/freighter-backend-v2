@@ -38,6 +38,29 @@ timeouts, panics, route validation, ranking and metrics for all of them.
 The extension and mobile clients decide how a source and its hop venues are
 shown, so tell those teams the new name before it ships.
 
+## Adding a LI.FI aggregator
+
+LI.FI's swap contract delegates each swap to an aggregator, named by
+`params.interface` in the transaction. The backend only quotes and builds
+through aggregators it can verify, listed in `lifiInterfaces`
+(`lifi_interface.go`); any other is refused, and LI.FI shows as unavailable
+for that quote.
+
+1. **Add `lifi_<name>.go`** with one `lifiInterface` entry: the pinned
+   mainnet aggregator address, the function the auth tree calls, the length
+   of `params.args`, and the three functions for what depends on its layout:
+   `checkArgs` (its arguments in `params.args`), `aggregatorIn` (the
+   aggregator call in the auth tree, returning the input it must receive) and
+   `paths` (the display route). `lifi_soroswap.go` is the example.
+2. **Register it** in `lifiInterfaces` under the interface symbol.
+3. **Test it against a live quote.** Save a real `/v1/quote` response as
+   `testdata/lifi_quote_<name>_*.json`; synthetic envelopes miss LI.FI's real
+   shape. It must decode, quote with paths, build untouched, and fail the
+   tamper cases for its own arguments.
+
+The envelope, fee cap, auth-tree sum, trustline and time-bound checks are
+shared and need nothing.
+
 ## Venue icons
 
 Each hop of a LI.FI route carries `icon`, its venue's icon URL, looked up by

@@ -13,7 +13,7 @@ const lifiMaxFeeBps = 25
 // lifiExpect is what the reviewed quote promised; checkLifiTx refuses any
 // transaction that does something else.
 type lifiExpect struct {
-	Account, FromContract, ToContract, SwapContract, Aggregator, FeeRecipient, PartnerID string
+	Account, FromContract, ToContract, SwapContract, FeeRecipient, PartnerID string
 	// ToClassic allows ToContract.trust(Account) in the auth tree.
 	ToClassic      bool
 	Amount, MinOut *big.Int
@@ -39,7 +39,7 @@ func checkLifiTx(env xdr.TransactionEnvelope, want lifiExpect) error {
 		return err
 	}
 	ih := env.V1.Tx.Operations[0].Body.InvokeHostFunctionOp
-	if err := checkLifiAuth(ih.Auth, ic, want); err != nil {
+	if err := checkLifiAuth(ih.Auth, ic, call, want); err != nil {
 		return err
 	}
 	tx := env.V1.Tx
@@ -112,18 +112,8 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 	if field("token_out") != want.ToContract {
 		return checkFailed("token_out")
 	}
-	a := call.Args
-	if scAddr(a[0]) != want.Account {
+	if scAddr(call.Args[0]) != want.Account {
 		return checkFailed("args account")
-	}
-	if scAddr(a[1]) != want.FromContract {
-		return checkFailed("args token in")
-	}
-	if scAddr(a[3]) != want.ToContract {
-		return checkFailed("args token out")
-	}
-	if argMin, ok := scI128(a[4]); !ok || argMin.Cmp(call.MinAmountOut) != 0 {
-		return checkFailed("args min out")
 	}
 	// The cap is on the total: the auth tree bounds only the input-leg fee,
 	// and the contract may take these on the output.
@@ -139,22 +129,13 @@ func checkLifiParams(call *lifiCall, want lifiExpect) error {
 			return checkFailed("fee bps")
 		}
 	}
-	partnerBps, _ := scField(a[6], "bps")
-	if bps, ok := scU32(partnerBps); !ok || bps > lifiMaxFeeBps {
-		return checkFailed("partner bps")
-	}
-	// The aggregator resolves the partner's fee recipient from this id.
-	partnerID, _ := scField(a[6], "id")
-	if sym, ok := partnerID.GetSym(); !ok || string(sym) != want.PartnerID {
-		return checkFailed("partner id")
-	}
-	return nil
+	return call.Iface.checkArgs(call, want)
 }
 
 // checkLifiAuth is check 4: the authorization tree may move exactly Amount
 // out of Account — a capped fee to FeeRecipient and the rest into the
-// aggregator — and optionally open the destination trustline.
-func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractArgs, want lifiExpect) error {
+// call's aggregator — and optionally open the destination trustline.
+func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) error {
 	if len(auth) != 1 {
 		return checkFailed("auth entries")
 	}
@@ -200,8 +181,8 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 				return checkFailed("auth trust")
 			}
 			sawTrust = true
-		case contract == want.Aggregator && name == "swap_exact_in":
-			y, ok := aggregatorAmount(child, fn, want)
+		case contract == call.Iface.Aggregator && name == string(call.Iface.SwapFn):
+			y, ok := aggregatorAmount(child, fn, call, want)
 			if !ok || swapIn != nil {
 				return checkFailed("auth aggregator")
 			}
@@ -219,14 +200,14 @@ func checkLifiAuth(auth []xdr.SorobanAuthorizationEntry, ic xdr.InvokeContractAr
 	return nil
 }
 
-// aggregatorAmount validates Aggregator.swap_exact_in(Account, From, y, To, …)
-// whose only child is From.transfer(Account, Aggregator, y), and returns y.
-func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, want lifiExpect) (*big.Int, bool) {
-	if len(fn.Args) < 4 || scAddr(fn.Args[0]) != want.Account || scAddr(fn.Args[1]) != want.FromContract ||
-		scAddr(fn.Args[3]) != want.ToContract || len(inv.SubInvocations) != 1 {
+// aggregatorAmount validates the aggregator's auth node: its arguments, by the
+// call's interface, name Account and an input y, and its only child is
+// From.transfer(Account, aggregator, y). It returns y.
+func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContractArgs, call *lifiCall, want lifiExpect) (*big.Int, bool) {
+	if len(fn.Args) == 0 || scAddr(fn.Args[0]) != want.Account || len(inv.SubInvocations) != 1 {
 		return nil, false
 	}
-	y, ok := scI128(fn.Args[2])
+	y, ok := call.Iface.aggregatorIn(fn, call, want)
 	if !ok || y.Sign() <= 0 {
 		return nil, false
 	}
@@ -236,7 +217,7 @@ func aggregatorAmount(inv xdr.SorobanAuthorizedInvocation, fn xdr.InvokeContract
 		len(sub.SubInvocations) != 0 {
 		return nil, false
 	}
-	moved, ok := transferAmount(subFn, want.Account, want.Aggregator)
+	moved, ok := transferAmount(subFn, want.Account, call.Iface.Aggregator)
 	if !ok || moved.Cmp(y) != 0 {
 		return nil, false
 	}

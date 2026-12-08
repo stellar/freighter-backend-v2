@@ -183,7 +183,6 @@ func (s *ApiServer) initServices() error {
 			SwapContract:   swap.LifiSwapContract,
 			FeeRecipient:   swap.LifiFeeRecipient,
 			PartnerID:      swap.LifiPartnerID,
-			Aggregator:     swap.SoroswapAggregator,
 			RPC:            s.rpcService,
 			VenueIconsPath: s.cfg.SwapConfig.VenueIconsPath,
 		}, s.appMetrics.Swap))

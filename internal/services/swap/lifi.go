@@ -49,11 +49,10 @@ func SlippageFraction(percent string) (string, error) {
 // Mainnet LI.FI values. The transaction checks pin to these, so a change
 // goes through code review rather than an environment variable.
 const (
-	LifiBaseURL        = "https://li.quest"
-	LifiSwapContract   = "CDCNXZHYWRDHNAQEY5EX3WCF7BCWVJBS64ZBVUGRTQBFTHUKG6NAXFTR"
-	LifiFeeRecipient   = "GAZYY5SJZNAVWZWVKJ2E74W2WKZP5BACLVV6FVHC5NZWXPKTQEDOYUR4"
-	LifiPartnerID      = "104aaf592"
-	SoroswapAggregator = "CARVQXFP4JF5ELLXUMQ6DALR346YVGBMQOHB4ENA7SSVXAYABXLBDDC4"
+	LifiBaseURL      = "https://li.quest"
+	LifiSwapContract = "CDCNXZHYWRDHNAQEY5EX3WCF7BCWVJBS64ZBVUGRTQBFTHUKG6NAXFTR"
+	LifiFeeRecipient = "GAZYY5SJZNAVWZWVKJ2E74W2WKZP5BACLVV6FVHC5NZWXPKTQEDOYUR4"
+	LifiPartnerID    = "104aaf592"
 )
 
 // MaxTimeoutSeconds bounds a built swap's validity.
@@ -76,7 +75,6 @@ type LifiConfig struct {
 	SwapContract string
 	FeeRecipient string
 	PartnerID    string
-	Aggregator   string
 	RPC          types.RPCService
 	Now          func() time.Time
 	// VenueIconsPath is the venue icons file (LoadVenueIcons); "" sets no icons.
@@ -153,7 +151,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 	}
 	call, err := decodeLifiCall(env)
 	if err != nil {
-		return nil, fmt.Errorf("lifi: %w", ErrLifiMissingTx)
+		return nil, fmt.Errorf("lifi: %w: %v", ErrLifiMissingTx, err)
 	}
 
 	toAmount, ok := new(big.Int).SetString(q.Estimate.ToAmount, 10)
@@ -175,7 +173,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 		}
 		fees = append(fees, types.SwapFee{Name: name, Amount: FormatUnits(amt, fromDecimals), Asset: req.FromAsset})
 	}
-	paths, amounts := lifiPaths(call, from, to, fromContract, toContract, s.m)
+	paths, amounts := call.Iface.paths(call, from, to, fromContract, toContract, s.m)
 	setVenueIcons(paths, venueIcons(s.cfg.VenueIconsPath, s.m))
 	// BuildTx refuses this envelope too, so the route could never build.
 	if env.V1 == nil || env.V1.Tx.Ext.SorobanData == nil || env.V1.Tx.Ext.SorobanData.ResourceFee < 0 {
@@ -388,7 +386,6 @@ func (s *LifiSource) BuildTx(ctx context.Context, req types.SwapBuildRequest) (s
 		FromContract: fromContract,
 		ToContract:   toContract,
 		SwapContract: s.cfg.SwapContract,
-		Aggregator:   s.cfg.Aggregator,
 		FeeRecipient: s.cfg.FeeRecipient,
 		PartnerID:    s.cfg.PartnerID,
 		ToClassic:    toClassic,
