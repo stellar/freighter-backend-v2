@@ -109,5 +109,6 @@ A venue the parser does not decode is still shown, as one hop named as LI.FI
 names it, without a pool or hop amounts.
 `freighter_swap_lifi_passthrough_hop_total` counts those: a venue that keeps
 appearing there needs a decoder, and an entry here.
-`freighter_swap_lifi_unknown_hop_total` still means a route collapsed to one
-Soroswap hop because an entry could not be read.
+`freighter_swap_lifi_unknown_hop_total` means a route collapsed to one
+synthetic hop named after its aggregator (Soroswap, XOXNO) because it could
+not be read.
