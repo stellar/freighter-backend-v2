@@ -46,6 +46,11 @@ through aggregators it can verify, listed in `lifiInterfaces`
 (`lifi_interface.go`); any other is refused, and LI.FI shows as unavailable
 for that quote.
 
+| Interface | Entry | Aggregator |
+|---|---|---|
+| `soroswap_aggregator_v3` | `lifi_soroswap.go` | Soroswap's, `swap_exact_in` |
+| `xoxno` | `lifi_xoxno.go` | XOXNO's, `execute_strategy` |
+
 1. **Add `lifi_<name>.go`** with one `lifiInterface` entry: the pinned
    mainnet aggregator address, the function the auth tree calls, the length
    of `params.args`, and the three functions for what depends on its layout:
@@ -60,6 +65,13 @@ for that quote.
 
 The envelope, fee cap, auth-tree sum, trustline and time-bound checks are
 shared and need nothing.
+
+The checks rely on one property of LI.FI's swap contract: it refuses a swap
+that delivers the receiver less than `params.min_amount_out` of `token_out`,
+whatever the aggregator does, so an aggregator's own payload only has to
+name the right tokens and the reviewed minimum. Re-confirm it before adding
+an aggregator: simulate a live quote with only `min_amount_out` raised above
+`estimate.toAmount`; the contract must fail it.
 
 ## Venue icons
 

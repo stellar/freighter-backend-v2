@@ -102,7 +102,7 @@ func (s *LifiSource) Supports(req types.SwapQuoteRequest) bool {
 	return req.Network == types.PUBLIC && req.Mode == types.SwapModeSend
 }
 
-var lifiFeeNames = map[string]string{"LIFI Fixed Fee": "LI.FI fee", "Soroswap Fee": "Soroswap fee"}
+var lifiFeeNames = map[string]string{"LIFI Fixed Fee": "LI.FI fee", "Soroswap Fee": "Soroswap fee", "XOXNO Fee": "XOXNO fee"}
 
 func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*types.SwapRoute, error) {
 	from, err := ParseAsset(req.FromAsset)

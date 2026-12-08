@@ -15,9 +15,13 @@ var errNotLifiCall = errors.New("not a LI.FI swap call")
 // the aggregator params.interface names; Args is its args vec, laid out as
 // that aggregator defines.
 type lifiCall struct {
-	Swap         xdr.InvokeContractArgs
-	Iface        *lifiInterface
-	Args         []xdr.ScVal
+	Swap  xdr.InvokeContractArgs
+	Iface *lifiInterface
+	Args  []xdr.ScVal
+	// Auth is the operation's auth entries, for readers that size the
+	// display route from what the tree moves. Unverified on the quote path;
+	// only checkLifiAuth, at build, verifies it.
+	Auth         []xdr.SorobanAuthorizationEntry
 	Fees         []xdr.ScVal
 	MinAmountOut *big.Int
 	Receiver     string
@@ -66,7 +70,7 @@ func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {
 	if receiver == "" {
 		return nil, errNotLifiCall
 	}
-	return &lifiCall{Swap: *ic, Iface: iface, Args: args, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
+	return &lifiCall{Swap: *ic, Iface: iface, Args: args, Auth: ops[0].Body.InvokeHostFunctionOp.Auth, Fees: scVec(feesVal), MinAmountOut: minOut, Receiver: receiver}, nil
 }
 
 // endpointLabel maps the sold and bought contracts to the IDs the client asked
