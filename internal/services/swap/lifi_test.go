@@ -316,7 +316,6 @@ func lifiBuildSourceRPC(t *testing.T, env xdr.TransactionEnvelope, status int, b
 		SwapContract: lifiSwapContract,
 		FeeRecipient: lifiFeeRecipient,
 		PartnerID:    lifiPartnerID,
-		Aggregator:   lifiAggregator,
 		RPC:          rpc,
 		Now:          func() time.Time { return time.Unix(maxTime-300, 0) },
 	}, nil)
@@ -806,7 +805,6 @@ func slippageRecorder(t *testing.T, env xdr.TransactionEnvelope, body []byte) (*
 		SwapContract: lifiSwapContract,
 		FeeRecipient: lifiFeeRecipient,
 		PartnerID:    lifiPartnerID,
-		Aggregator:   lifiAggregator,
 		Now:          func() time.Time { return time.Unix(maxTime-300, 0) },
 		RPC:          &fakeDecimalsRPC{fn: decimalsOf(7)},
 	}, nil), &got

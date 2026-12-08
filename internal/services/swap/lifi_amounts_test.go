@@ -271,3 +271,14 @@ func TestLifiHopAmountsWithheldForUnknownVenue(t *testing.T) {
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("mismatch")))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("other")))
 }
+
+// A quote through an aggregator the backend cannot verify is refused, and the
+// error names the interface so the router's warning says why.
+func TestLifiQuoteRefusesUnregisteredInterface(t *testing.T) {
+	body := editTx(t, func(env *xdr.TransactionEnvelope) {
+		setField(t, swapParams(env), "interface", symVal("other_aggregator"))
+	})
+	_, _, err := hopsQuoteErr(t, body, true)
+	require.ErrorIs(t, err, ErrLifiMissingTx)
+	assert.Contains(t, err.Error(), `interface "other_aggregator" not supported`)
+}

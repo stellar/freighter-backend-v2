@@ -60,7 +60,6 @@ func trustExpect(t *testing.T, env xdr.TransactionEnvelope) lifiExpect {
 		FromContract: contractIDOf(t, "XLM"),
 		ToContract:   contractIDOf(t, "USDC:"+usdcIssuer),
 		SwapContract: lifiSwapContract,
-		Aggregator:   lifiAggregator,
 		FeeRecipient: lifiFeeRecipient,
 		PartnerID:    lifiPartnerID,
 		ToClassic:    true,
@@ -206,6 +205,10 @@ func TestLifiChecksTamperFails(t *testing.T) {
 			syncRoot(e)
 		}},
 		// 3. swap params
+		{"interface not one we verify", "swap params", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
+			setField(t, swapParams(e), "interface", symVal("other_aggregator"))
+			syncRoot(e)
+		}},
 		{"token_in changed", "token_in", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
 			setField(t, swapParams(e), "token_in", anyAddrVal(t, otherContract))
 			syncRoot(e)
@@ -376,6 +379,23 @@ func TestLifiChecksTamperFails(t *testing.T) {
 			agg := childByFn(t, e, "swap_exact_in")
 			agg.SubInvocations = append(agg.SubInvocations,
 				contractCall(t, otherContract, "transfer", anyAddrVal(t, lifiTestAccount), anyAddrVal(t, other), i128Val(1)))
+		}},
+		{"aggregator transfer removed", "auth aggregator", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
+			childByFn(t, e, "swap_exact_in").SubInvocations = nil
+		}},
+		// The trustline sits beside the aggregator, never under it.
+		{"trust nested under aggregator", "auth aggregator", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
+			trust := *childByFn(t, e, "trust")
+			kids := rootChildren(e)
+			kept := (*kids)[:0]
+			for _, k := range *kids {
+				if string(k.Function.ContractFn.FunctionName) != "trust" {
+					kept = append(kept, k)
+				}
+			}
+			*kids = kept
+			agg := childByFn(t, e, "swap_exact_in")
+			agg.SubInvocations = append(agg.SubInvocations, trust)
 		}},
 		{"aggregator amount zero", "auth aggregator", func(t *testing.T, e *xdr.TransactionEnvelope, w *lifiExpect) {
 			// Amount 1 lets a fee of 1 stand for the whole sum, so only y > 0 rejects.
