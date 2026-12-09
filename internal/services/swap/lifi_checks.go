@@ -8,6 +8,7 @@ import (
 )
 
 // lifiMaxFeeBps caps every fee LI.FI may route to itself or a partner.
+// XOXNO's fee is not one: its referral config on-chain sets it.
 const lifiMaxFeeBps = 25
 
 // lifiExpect is what the reviewed quote promised; checkLifiTx refuses any

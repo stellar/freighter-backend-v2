@@ -206,6 +206,21 @@ func TestLifiXoxnoChecksTamperFails(t *testing.T) {
 				scVec(mustField(t, s, "assets"))[int(ops[2])] = anyAddrVal(t, "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75")
 			})
 		}},
+		{"strategy charges another referral's fee", "xoxno referral", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
+			setStrategy(t, e, true, func(s xdr.ScVal) {
+				opsVal := mustField(t, s, "ops")
+				ops, _ := opsVal.GetBytes()
+				ops[7] = 1
+			})
+		}},
+		{"strategy padded past the size cap", "xoxno strategy", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
+			setStrategy(t, e, true, func(s xdr.ScVal) {
+				assets, _ := mustField(t, s, "assets").GetVec()
+				for len(*assets) < xoxnoMaxStrategyBytes/40 {
+					*assets = append(*assets, anyAddrVal(t, "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"))
+				}
+			})
+		}},
 		{"strategy is not a strategy", "xoxno strategy", func(t *testing.T, e *xdr.TransactionEnvelope, _ *lifiExpect) {
 			scVec(mustField(t, swapParams(e), "args"))[2] = xdr.ScVal{Type: xdr.ScValTypeScvBytes, Bytes: &xdr.ScBytes{1, 2, 3}}
 			syncRoot(e)

@@ -69,7 +69,8 @@ shared and need nothing.
 The checks rely on one property of LI.FI's swap contract: it refuses a swap
 that delivers the receiver less than `params.min_amount_out` of `token_out`,
 whatever the aggregator does, so an aggregator's own payload only has to
-name the right tokens and the reviewed minimum. Re-confirm it before adding
+name the right tokens and the reviewed minimum, plus anything that selects a
+fee, such as XOXNO's referral id. Re-confirm it before adding
 an aggregator: simulate a live quote with only `min_amount_out` raised above
 `estimate.toAmount`; the contract must fail it.
 

@@ -2,6 +2,7 @@ package swap
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math/big"
 
 	"github.com/stellar/go-stellar-sdk/xdr"
@@ -17,6 +18,11 @@ const (
 
 // XoxnoAggregator is XOXNO's aggregator contract on mainnet.
 const XoxnoAggregator = "CCVENFSVCBYDHVOACFZXMNNYVOZ3LKXPZYU5LUI4N7KTXOKRVYD7F3TR"
+
+// xoxnoLifiReferral is LI.FI's referral on XOXNO's aggregator. The strategy
+// names the referral whose on-chain fee the aggregator charges, and other
+// referrals charge more, so it is pinned like Soroswap's partner id.
+const xoxnoLifiReferral = 3
 
 // lifiXoxno is XOXNO's aggregator. params.args is (account, amount_in,
 // strategy), where the strategy is an XDR-encoded instruction stream the
@@ -43,6 +49,9 @@ func checkXoxnoArgs(call *lifiCall, want lifiExpect) error {
 	// one the user reviewed, as Soroswap's args[4] must.
 	if strategy.minOut.Cmp(call.MinAmountOut) != 0 {
 		return checkFailed("xoxno min out")
+	}
+	if strategy.referral != xoxnoLifiReferral {
+		return checkFailed("xoxno referral")
 	}
 	return nil
 }
@@ -74,6 +83,10 @@ const (
 	// aggregator rejects longer ones.
 	xoxnoMaxOps     = 48
 	xoxnoMaxWeights = 32
+	// xoxnoMaxStrategyBytes bounds the strategy before its own decode; the
+	// envelope around it is bounded only by the 1 MiB response cap. One-byte
+	// indexes limit a real strategy to 256 assets and amounts, well under this.
+	xoxnoMaxStrategyBytes = 32 << 10
 )
 
 // xoxnoVenues maps XOXNO's venue ids to display names; a blank id is one we
@@ -82,6 +95,7 @@ var xoxnoVenues = [8]string{"Soroswap", "Aquarius", "Phoenix", "SushiSwap", "Com
 
 type xoxnoStrategy struct {
 	version      byte
+	referral     uint32
 	ops, weights []byte
 	assets       []xdr.ScVal
 	amounts      []xdr.ScVal
@@ -89,14 +103,15 @@ type xoxnoStrategy struct {
 }
 
 // decodeXoxnoStrategy reads the strategy's header and the fields it names:
-// the input and output assets, which must be from and to, and the minimum
-// output. It does not interpret the instructions: LI.FI's swap contract
-// refuses a swap that delivers the receiver less than min_amount_out,
-// whatever the aggregator runs (swap README).
+// the input and output assets, which must be from and to, the minimum
+// output and the referral. It does not interpret the instructions: LI.FI's
+// swap contract refuses a swap that delivers the receiver less than
+// min_amount_out, whatever the aggregator runs (swap README).
 func decodeXoxnoStrategy(value xdr.ScVal, from, to string) *xoxnoStrategy {
 	payload, ok := value.GetBytes()
 	var strategy xdr.ScVal
-	if !ok || from == "" || to == "" || from == to || xdr.SafeUnmarshal(payload, &strategy) != nil {
+	if !ok || len(payload) > xoxnoMaxStrategyBytes || from == "" || to == "" || from == to ||
+		xdr.SafeUnmarshal(payload, &strategy) != nil {
 		return nil
 	}
 	opsVal, _ := scField(strategy, "ops")
@@ -120,7 +135,7 @@ func decodeXoxnoStrategy(value xdr.ScVal, from, to string) *xoxnoStrategy {
 	if !ok || minOut.Sign() <= 0 || scAddr(assets[input]) != from || scAddr(assets[output]) != to {
 		return nil
 	}
-	return &xoxnoStrategy{ops[0], ops[xoxnoHeaderLen:weightsAt], ops[weightsAt:], assets, amounts, minOut}
+	return &xoxnoStrategy{ops[0], binary.BigEndian.Uint32(ops[4:8]), ops[xoxnoHeaderLen:weightsAt], ops[weightsAt:], assets, amounts, minOut}
 }
 
 // lifiXoxnoPaths reads a version 1 strategy into display paths, sized from
