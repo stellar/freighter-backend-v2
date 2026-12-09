@@ -139,8 +139,9 @@ func decodeXoxnoStrategy(value xdr.ScVal, from, to string) *xoxnoStrategy {
 }
 
 // lifiXoxnoPaths reads a version 1 strategy into display paths, sized from
-// the net input the auth tree moves into the aggregator. Anything it cannot
-// read is shown as one XOXNO hop and counted as a collapsed route.
+// the net input the auth tree moves into the aggregator, less the fees LI.FI's
+// swap step states when that step ties to it. Anything it cannot read is
+// shown as one XOXNO hop and counted as a collapsed route.
 func lifiXoxnoPaths(call *lifiCall, from, to Asset, fromContract, toContract string, m *metrics.Swap) ([]types.SwapPath, []*big.Int) {
 	if call != nil {
 		strategy := decodeXoxnoStrategy(call.Args[2], fromContract, toContract)

@@ -107,7 +107,8 @@ func TestLifiXoxnoQuote(t *testing.T) {
 	assert.Equal(t, 0, testutil.CollectAndCount(m.UnknownHops), "the route was read, not collapsed")
 }
 
-// A split strategy reads as its paths, with inputs that sum to the net input.
+// A split strategy reads as its paths, with inputs that sum to the net input,
+// or to the net input less the swap step's fees when the quote states them.
 func TestLifiXoxnoSplitRoute(t *testing.T) {
 	env := decodeEnv(t, xoxnoQuote(t, xoxnoTrustFixture).TransactionRequest.Data)
 	call, err := decodeLifiCall(env)
