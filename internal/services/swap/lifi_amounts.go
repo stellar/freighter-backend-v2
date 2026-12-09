@@ -88,6 +88,62 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, la
 	return out, "attached"
 }
 
+// lifiSwapStep reads the quote's one swap step: its input and the sum of the
+// fees it takes from that input, all in token. It returns nils unless there is
+// exactly one swap step and every included fee is in token.
+func lifiSwapStep(q *LifiQuote, token string) (in, fee *big.Int) {
+	var steps []struct {
+		Type   string `json:"type"`
+		Action struct {
+			FromAmount string `json:"fromAmount"`
+			FromToken  struct {
+				Address string `json:"address"`
+			} `json:"fromToken"`
+		} `json:"action"`
+		Estimate struct {
+			FeeCosts []struct {
+				Amount   string `json:"amount"`
+				Included bool   `json:"included"`
+				Token    struct {
+					Address string `json:"address"`
+				} `json:"token"`
+			} `json:"feeCosts"`
+		} `json:"estimate"`
+	}
+	if json.Unmarshal(q.IncludedSteps, &steps) != nil {
+		return nil, nil
+	}
+	found := false
+	fee = new(big.Int)
+	for _, s := range steps {
+		if s.Type != "swap" {
+			continue
+		}
+		if found || s.Action.FromToken.Address != token {
+			return nil, nil
+		}
+		found = true
+		var ok bool
+		if in, ok = new(big.Int).SetString(s.Action.FromAmount, 10); !ok || in.Sign() <= 0 {
+			return nil, nil
+		}
+		for _, c := range s.Estimate.FeeCosts {
+			if !c.Included {
+				continue
+			}
+			x, ok := new(big.Int).SetString(c.Amount, 10)
+			if !ok || x.Sign() < 0 || c.Token.Address != token {
+				return nil, nil
+			}
+			fee.Add(fee, x)
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	return in, fee
+}
+
 // setHopAmounts formats raw onto the labelled paths, or sets none: a route
 // with only some hop amounts would read as complete. A middle token that
 // labelSACHops left as a contract ID (not a SAC, or its read failed) has no

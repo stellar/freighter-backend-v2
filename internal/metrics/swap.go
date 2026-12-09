@@ -32,7 +32,7 @@ func NewSwap(reg prometheus.Registerer) *Swap {
 		}, []string{"source", "op", "result"}),
 		UnknownHops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "freighter_swap_lifi_unknown_hop_total",
-			Help: "LI.FI routes collapsed to one synthetic Soroswap hop because an entry could not be read, by the venue it failed on (other: no venue).",
+			Help: "LI.FI routes shown as one synthetic hop named after the aggregator (Soroswap, XOXNO) because the backend could not read them, by the venue it failed on (other: no venue).",
 		}, []string{"venue"}),
 		PassthroughHops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "freighter_swap_lifi_passthrough_hop_total",
@@ -89,8 +89,8 @@ func RecordSwapPassthroughHop(m *Swap, venue string) {
 	m.PassthroughHops.WithLabelValues(venue).Inc()
 }
 
-// RecordSwapUnknownHop records an LI.FI route collapsed to one Soroswap hop
-// because an entry could not be read, by the venue it failed on. Venues
+// RecordSwapUnknownHop records an LI.FI route collapsed to one synthetic hop
+// named after its aggregator because it could not be read, by the venue it failed on. Venues
 // outside the closed set are bucketed as "other". Nil-safe.
 func RecordSwapUnknownHop(m *Swap, venue string) {
 	if m == nil {

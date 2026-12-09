@@ -35,4 +35,5 @@ type lifiInterface struct {
 // LI.FI puts in params.interface. A quote through any other is refused.
 var lifiInterfaces = map[xdr.ScSymbol]*lifiInterface{
 	lifiSoroswapInterface: &lifiSoroswap,
+	lifiXoxnoInterface:    &lifiXoxno,
 }

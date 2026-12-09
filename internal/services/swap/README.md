@@ -46,6 +46,11 @@ through aggregators it can verify, listed in `lifiInterfaces`
 (`lifi_interface.go`); any other is refused, and LI.FI shows as unavailable
 for that quote.
 
+| Interface | Entry | Aggregator |
+|---|---|---|
+| `soroswap_aggregator_v3` | `lifi_soroswap.go` | Soroswap's, `swap_exact_in` |
+| `xoxno` | `lifi_xoxno.go` | XOXNO's, `execute_strategy` |
+
 1. **Add `lifi_<name>.go`** with one `lifiInterface` entry: the pinned
    mainnet aggregator address, the function the auth tree calls, the length
    of `params.args`, and the three functions for what depends on its layout:
@@ -60,6 +65,14 @@ for that quote.
 
 The envelope, fee cap, auth-tree sum, trustline and time-bound checks are
 shared and need nothing.
+
+The checks rely on one property of LI.FI's swap contract: it refuses a swap
+that delivers the receiver less than `params.min_amount_out` of `token_out`,
+whatever the aggregator does, so an aggregator's own payload only has to
+name the right tokens and the reviewed minimum, plus anything that selects a
+fee, such as XOXNO's referral id. Re-confirm it before adding
+an aggregator: simulate a live quote with only `min_amount_out` raised above
+`estimate.toAmount`; the contract must fail it.
 
 ## Venue icons
 
@@ -97,5 +110,6 @@ A venue the parser does not decode is still shown, as one hop named as LI.FI
 names it, without a pool or hop amounts.
 `freighter_swap_lifi_passthrough_hop_total` counts those: a venue that keeps
 appearing there needs a decoder, and an entry here.
-`freighter_swap_lifi_unknown_hop_total` still means a route collapsed to one
-Soroswap hop because an entry could not be read.
+`freighter_swap_lifi_unknown_hop_total` means a route collapsed to one
+synthetic hop named after its aggregator (Soroswap, XOXNO) because it could
+not be read.
