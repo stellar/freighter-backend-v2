@@ -252,6 +252,18 @@ func TestClassicBuild(t *testing.T) {
 	}
 }
 
+// ledgerNeverRead fails the test on any ledger read: a bad path must be
+// refused before the RPC call.
+type ledgerNeverRead struct {
+	*fakeLedger
+	t *testing.T
+}
+
+func (l ledgerNeverRead) GetLedgerEntriesXDR(context.Context, []string, string) (map[string]string, error) {
+	l.t.Fatal("ledger read before the path check")
+	return nil, nil
+}
+
 // The build must follow the quoted route: one path from fromAsset to toAsset
 // with at most five intermediates (the PathPaymentStrictSendOp limit, which
 // txnbuild does not enforce, so a longer path encodes but cannot decode).
@@ -274,10 +286,12 @@ func TestClassicBuildRejectsPathsNotMatchingTheQuote(t *testing.T) {
 		"starts elsewhere":  {{Share: "1", Hops: []types.SwapHop{{From: "USDC:" + usdcIssuer, To: "AQUA:" + aquaIssuer}, {From: "AQUA:" + aquaIssuer, To: "USDC:" + usdcIssuer}}}},
 		"ends elsewhere":    {{Share: "1", Hops: []types.SwapHop{{From: "XLM", To: "AQUA:" + aquaIssuer}, {From: "AQUA:" + aquaIssuer, To: "XLM"}}}},
 		"six intermediates": {{Share: "1", Hops: long}},
+		"bad intermediate":  {{Share: "1", Hops: []types.SwapHop{{From: "XLM", To: "not an asset"}, {From: "not an asset", To: "USDC:" + usdcIssuer}}}},
+		"soroban middle":    {{Share: "1", Hops: []types.SwapHop{{From: "XLM", To: usdcContract}, {From: usdcContract, To: "USDC:" + usdcIssuer}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			acct := keypair.MustRandom().Address()
-			src := NewClassicSource(ClassicConfig{HorizonURLs: map[string]string{types.PUBLIC: "unused"}}, newFakeLedger(t, acct, 41, true))
+			src := NewClassicSource(ClassicConfig{HorizonURLs: map[string]string{types.PUBLIC: "unused"}}, ledgerNeverRead{newFakeLedger(t, acct, 41, true), t})
 			x, err := src.BuildTx(context.Background(), types.SwapBuildRequest{
 				Network: types.PUBLIC, Account: acct, Source: "classic",
 				FromAsset: "XLM", ToAsset: "USDC:" + usdcIssuer, Amount: "100", MinOut: "17.5", Fee: "0.0002", Timeout: 180,
@@ -355,6 +369,8 @@ func TestClassicBuildAccountNotFound(t *testing.T) {
 		Network: types.PUBLIC,
 		Account: keypair.MustRandom().Address(), FromAsset: "XLM", ToAsset: "USDC:" + usdcIssuer,
 		Amount: "1", MinOut: "0.1", Fee: "0.00001", Timeout: 180,
+		// The path is checked before the ledger is read, so it must be valid here.
+		Paths: []types.SwapPath{{Share: "1", Hops: []types.SwapHop{{Venue: "stellar-dex", From: "XLM", To: "USDC:" + usdcIssuer}}}},
 	})
 	assert.ErrorIs(t, err, ErrAccountNotFound)
 }

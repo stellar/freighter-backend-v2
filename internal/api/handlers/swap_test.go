@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -212,6 +213,185 @@ func TestSwapQuotes_BodyTooLarge(t *testing.T) {
 	assert.Equal(t, http.StatusRequestEntityTooLarge, swapStatusOf(t, err))
 }
 
+// buildBodyWithPaths is a valid build body carrying paths of hops; every hop is
+// filled the way a LI.FI route with icons would be, so sizes are realistic.
+func buildBodyWithPaths(paths, hopsPerPath int) string {
+	hop := `{"venue":"Aquarius","from":"CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA","to":"CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75","pool":"CBQHNAXSI55GX2GN6D67GK7BHVPSLJUGZQEU7WJ5LKR5PNUCGLIMAO4K","icon":"https://freighter-protocol-icons.stellar.org/protocol-icons/aquarius.png","toAmount":"1234.5678901"}`
+	hops := strings.TrimSuffix(strings.Repeat(hop+",", hopsPerPath), ",")
+	path := `{"share":"0.5","hops":[` + hops + `]}`
+	all := strings.TrimSuffix(strings.Repeat(path+",", paths), ",")
+	good := swapBuildBody("XLM", swapUSDC, "10")
+	return strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[`+all+`]}`, 1)
+}
+
+// emptyHopsBody is a valid build body whose route is empty hop objects: the
+// smallest encoding of a hop, so a count over the bound still fits the body.
+func emptyHopsBody(paths, hopsPerPath int) string {
+	hops := strings.TrimSuffix(strings.Repeat("{},", hopsPerPath), ",")
+	path := `{"hops":[` + hops + `]}`
+	all := strings.TrimSuffix(strings.Repeat(path+",", paths), ",")
+	good := swapBuildBody("XLM", swapUSDC, "10")
+	return strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[`+all+`]}`, 1)
+}
+
+// A body of empty hops at the server-wide limit is refused from its declared
+// length; without one, the reader limit refuses it. Neither builds a hop.
+func TestSwapBuild_BodyTooLarge(t *testing.T) {
+	// Not parallel: the allocation measurement needs a quiet heap.
+	body := emptyHopsBody(1, (1<<20)/3)
+	require.Greater(t, len(body), 1<<20-16)
+	f := &fakeSwapService{}
+	allocated := bytesAllocatedBy(func() {
+		_, err := doBuild(NewSwapHandler(f), "TESTNET", body)
+		require.Error(t, err)
+		assert.Equal(t, http.StatusRequestEntityTooLarge, swapStatusOf(t, err))
+	})
+	// 349,000 hops would be 28 MB of structs before slice growth.
+	assert.Less(t, allocated, uint64(1<<20), "the hops must not be built")
+	assert.Zero(t, f.calls)
+
+	req, _ := http.NewRequest(http.MethodPost, "/api/v1/swap/tx?network=TESTNET", strings.NewReader(body))
+	req.ContentLength = -1
+	rr := httptest.NewRecorder()
+	err := NewSwapHandler(f).Build(rr, signedIn(req))
+	require.Error(t, err)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, swapStatusOf(t, err))
+	assert.Zero(t, f.calls)
+}
+
+// A body under the size limit but over the element bound is refused before
+// it is decoded: nothing of the route is built. A null element costs the
+// decoder a zero value just as an object does, so it counts the same.
+func TestSwapBuild_ElementBoundStopsDecoding(t *testing.T) {
+	// Not parallel: the allocation measurement needs a quiet heap.
+	good := swapBuildBody("XLM", swapUSDC, "10")
+	nulls := strings.TrimSuffix(strings.Repeat("null,", 50_000), ",")
+	for name, body := range map[string]string{
+		"empty hops": emptyHopsBody(1, 60_000),
+		"null hops":  strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[{"hops":[`+nulls+`]}]}`, 1),
+		"null paths": strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[`+nulls+`]}`, 1),
+	} {
+		require.Less(t, len(body), maxSwapBodyBytes, name)
+		f := &fakeSwapService{}
+		var herr error
+		allocated := bytesAllocatedBy(func() { _, herr = doBuild(NewSwapHandler(f), "TESTNET", body) })
+		require.Error(t, herr, name)
+		assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, herr), name)
+		assert.Contains(t, herr.Error(), "too many paths or hops", name)
+		// 50,000 elements would be 4 MB of structs before slice growth; the
+		// count builds nothing, and what remains is about two copies of the
+		// body from buffer growth in io.ReadAll and the decoder.
+		assert.Less(t, allocated, uint64(2<<20), name)
+		assert.Zero(t, f.calls, name)
+	}
+}
+
+// Routes beyond anything observed from LI.FI fit the body limit with room:
+// XOXNO's strategy format holds up to 48 entries, the longest live quote had
+// 10 hops, and a mainnet transaction cannot carry more than a few hundred.
+func TestSwapBuild_LargestObservedRoutesFit(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"48 paths of 2 hops": buildBodyWithPaths(48, 2),
+		"1 path of 440 hops": buildBodyWithPaths(1, 440),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Less(t, len(body), maxSwapBodyBytes*3/4)
+			f := &fakeSwapService{}
+			rr, err := doBuild(NewSwapHandler(f), "TESTNET", body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, rr.Code)
+			assert.Equal(t, 1, f.calls)
+		})
+	}
+}
+
+// The route reaches the service as the standard decoder reads it.
+func TestSwapBuild_PathsDecodeFaithfully(t *testing.T) {
+	t.Parallel()
+	f := &fakeSwapService{}
+	_, err := doBuild(NewSwapHandler(f), "TESTNET", buildBodyWithPaths(2, 3))
+	require.NoError(t, err)
+	require.Len(t, f.lastB.Paths, 2)
+	assert.Equal(t, "0.5", f.lastB.Paths[1].Share)
+	require.Len(t, f.lastB.Paths[1].Hops, 3)
+	assert.Equal(t, "Aquarius", f.lastB.Paths[1].Hops[2].Venue)
+	assert.Equal(t, "https://freighter-protocol-icons.stellar.org/protocol-icons/aquarius.png", f.lastB.Paths[1].Hops[2].Icon)
+	assert.Equal(t, "1234.5678901", f.lastB.Paths[1].Hops[2].ToAmount)
+
+	good := swapBuildBody("XLM", swapUSDC, "10")
+	withPaths := func(paths string) string {
+		return strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":`+paths+`}`, 1)
+	}
+	for name, body := range map[string]string{
+		"no paths":   good,
+		"null paths": withPaths(`null`),
+		"a route":    withPaths(`[{"share":"1","hops":[{"venue":"stellar-dex","from":"XLM","to":"USDC"}]}]`),
+		// Objects outside the route's arrays are not elements and do not count.
+		"unknown nested objects": withPaths(`[{"share":"1","meta":{"a":{"b":{"c":{}}}},"hops":[{"venue":"stellar-dex","from":"XLM","to":"USDC","x":{"y":{}}}]}]`),
+	} {
+		f := &fakeSwapService{}
+		_, err := doBuild(NewSwapHandler(f), "TESTNET", body)
+		require.NoError(t, err, name)
+		assert.Equal(t, 1, f.calls, name)
+	}
+}
+
+// Trailing data after the request object is refused, as json.Unmarshal has it.
+func TestSwapBuild_TrailingDataRefused(t *testing.T) {
+	t.Parallel()
+	f := &fakeSwapService{}
+	_, err := doBuild(NewSwapHandler(f), "TESTNET", swapBuildBody("XLM", swapUSDC, "10")+`{"paths":[]}`)
+	require.Error(t, err)
+	assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
+	assert.Zero(t, f.calls)
+}
+
+// bytesAllocatedBy is the heap bytes fn allocates, GC or not.
+func bytesAllocatedBy(fn func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	fn()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// Too many route elements is refused before decoding; the bound counts paths
+// and hops together, and a repeated key's elements count too.
+func TestSwapBuild_ElementBound(t *testing.T) {
+	t.Parallel()
+	onePath := func(hops int) string {
+		return `{"hops":[` + strings.TrimSuffix(strings.Repeat("{},", hops), ",") + `]}`
+	}
+	good := swapBuildBody("XLM", swapUSDC, "10")
+	over := map[string]string{
+		"too many paths":     emptyHopsBody(maxSwapElements/2+1, 1),
+		"too many hops":      emptyHopsBody(1, maxSwapElements),
+		"split across paths": emptyHopsBody(2, maxSwapElements/2),
+		"repeated key":       strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[`+onePath(maxSwapElements/2)+`],"paths":[`+onePath(maxSwapElements/2)+`]}`, 1),
+		// encoding/json's Token() rejects a number outside float64 range that Unmarshal skips.
+		"after an out-of-range number": strings.Replace(emptyHopsBody(1, maxSwapElements), `{`, `{"x":1e999,`, 1),
+	}
+	for name, body := range over {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Less(t, len(body), maxSwapBodyBytes, "the bound, not the body limit, must be what refuses it")
+			f := &fakeSwapService{}
+			_, err := doBuild(NewSwapHandler(f), "TESTNET", body)
+			require.Error(t, err)
+			assert.Equal(t, http.StatusBadRequest, swapStatusOf(t, err))
+			assert.Contains(t, err.Error(), "too many paths or hops")
+			assert.Zero(t, f.calls)
+		})
+	}
+	// Exactly at the bound builds.
+	f := &fakeSwapService{}
+	_, err := doBuild(NewSwapHandler(f), "TESTNET", emptyHopsBody(1, maxSwapElements-1))
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.calls)
+}
+
 func TestSwapBuild_Success(t *testing.T) {
 	t.Parallel()
 	f := &fakeSwapService{build: types.SwapBuildResponse{XDR: "AAAA", AddsTrustline: true}}
@@ -233,6 +413,7 @@ func TestSwapBuild_Validation(t *testing.T) {
 	good := swapBuildBody("XLM", swapUSDC, "10")
 	cases := map[string]string{
 		"missing source": strings.Replace(good, `"source":"classic"`, `"source":""`, 1),
+		"unknown source": strings.Replace(good, `"source":"classic"`, `"source":"`+strings.Repeat("x", 64<<10)+`"`, 1),
 		"bad minOut":     strings.Replace(good, `"minOut":"9.5"`, `"minOut":"x"`, 1),
 		"zero minOut":    strings.Replace(good, `"minOut":"9.5"`, `"minOut":"0"`, 1),
 		"fee over int64": strings.Replace(good, `"fee":"0.00001"`, `"fee":"922337203685.4775808"`, 1),
