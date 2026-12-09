@@ -21,10 +21,14 @@ type lifiCall struct {
 	// Auth is the operation's auth entries, for readers that size the
 	// display route from what the tree moves. Unverified on the quote path;
 	// only checkLifiAuth, at build, verifies it.
-	Auth         []xdr.SorobanAuthorizationEntry
-	Fees         []xdr.ScVal
-	MinAmountOut *big.Int
-	Receiver     string
+	Auth []xdr.SorobanAuthorizationEntry
+	Fees []xdr.ScVal
+	// SwapStepIn and SwapStepFee are what LI.FI's quote says its swap step
+	// receives and the fees taken from that input; nil when it says neither.
+	// Display only: unverified.
+	SwapStepIn, SwapStepFee *big.Int
+	MinAmountOut            *big.Int
+	Receiver                string
 }
 
 func decodeLifiCall(env xdr.TransactionEnvelope) (*lifiCall, error) {

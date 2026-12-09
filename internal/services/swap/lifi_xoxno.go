@@ -145,6 +145,12 @@ func lifiXoxnoPaths(call *lifiCall, from, to Asset, fromContract, toContract str
 	if call != nil {
 		strategy := decodeXoxnoStrategy(call.Args[2], fromContract, toContract)
 		net := xoxnoNetInput(call)
+		// XOXNO takes its fee from net before splitting it, and LI.FI's hop
+		// estimates start after the fee; sizing the split from net would
+		// make every hop amount a mismatch.
+		if net != nil && call.SwapStepIn != nil && call.SwapStepIn.Cmp(net) == 0 && call.SwapStepFee.Cmp(net) < 0 {
+			net = new(big.Int).Sub(net, call.SwapStepFee)
+		}
 		if strategy != nil && strategy.version == 1 && net != nil && net.Sign() > 0 {
 			label := endpointLabel(from, to, fromContract, toContract)
 			if paths, amounts := strategy.paths(fromContract, toContract, net, label); len(paths) > 0 {

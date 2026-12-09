@@ -121,25 +121,38 @@ func TestLifiXoxnoSplitRoute(t *testing.T) {
 	assert.Equal(t, []string{"Aquarius", "Aquarius"}, []string{paths[0].Hops[0].Venue, paths[0].Hops[1].Venue})
 	assert.Equal(t, []string{"Soroswap", "Aquarius"}, []string{paths[1].Hops[0].Venue, paths[1].Hops[1].Venue})
 	assert.Equal(t, big.NewInt(997_500_000), new(big.Int).Add(amounts[0], amounts[1]))
+
+	// With LI.FI's swap step, the split is sized after XOXNO's fee and
+	// reproduces the estimate's per-path inputs exactly.
+	call.SwapStepIn, call.SwapStepFee = big.NewInt(997_500_000), big.NewInt(2_394_000)
+	_, amounts = lifiXoxnoPaths(call, from, to, contractIDOf(t, "XLM"), contractIDOf(t, "AQUA:"+aquaIssuer), nil)
+	assert.Equal(t, []*big.Int{big.NewInt(993_466_065), big.NewInt(1_639_935)}, amounts)
 }
 
-// LI.FI's hop estimates start after XOXNO's own fee, below the net input the
-// paths are sized from; the hops still match, so the amounts are attached.
+// xoxnoHopQuote quotes body (an XOXNO fixture, maybe edited) with its middle
+// tokens labelled as the SACs they are, so their hops have decimals.
+func xoxnoHopQuote(t *testing.T, c xoxnoCase, body []byte) (*types.SwapRoute, *metrics.Swap) {
+	t.Helper()
+	env := decodeEnv(t, xoxnoQuote(t, c.fixture).TransactionRequest.Data)
+	m := metrics.NewSwap(prometheus.NewRegistry())
+	req := lifiReq("100")
+	req.Account, req.ToAsset = xoxnoTestAccount, c.toAsset
+	src := xoxnoSource(t, env, body, m)
+	src.cfg.RPC = &fakeDecimalsRPC{fn: decimalsOf(7), ledger: instanceEntries(t, map[string]string{
+		"CDFZUVS5YNLXU7VENKOUDEOHCJGKQNVUBWD7KMN6E7ZROKPYPFLRUJFG": "sUSD:GCHW7CWI7GMIYQYFXMFJNJX5645XGWIINIAEQK3SABQO6CAYL5T7JYIH",
+		"CBY4MSZXK5L4HDMJHDXQLNLOA5MM5BIGCHQYMRG7ZAFY34UNU4UXPEJJ": "LMNR:GALUVE2YREE6NU4T2746XL7XORCEY5NVDJ7WADGWANUZWQJZ3PTP5PHB",
+	})}
+	rt, err := src.Quote(context.Background(), req)
+	require.NoError(t, err)
+	return rt, m
+}
+
+// The split is sized after the fee LI.FI's swap step states, which is where
+// its hop estimates start, so the amounts are attached.
 func TestLifiXoxnoHopAmountsAttached(t *testing.T) {
 	for _, c := range xoxnoCases {
 		t.Run(c.fixture, func(t *testing.T) {
-			env := decodeEnv(t, xoxnoQuote(t, c.fixture).TransactionRequest.Data)
-			m := metrics.NewSwap(prometheus.NewRegistry())
-			req := lifiReq("100")
-			req.Account, req.ToAsset = xoxnoTestAccount, c.toAsset
-			src := xoxnoSource(t, env, lifiFixture(t, c.fixture), m)
-			// The middle tokens are SACs, so their hops have decimals.
-			src.cfg.RPC = &fakeDecimalsRPC{fn: decimalsOf(7), ledger: instanceEntries(t, map[string]string{
-				"CDFZUVS5YNLXU7VENKOUDEOHCJGKQNVUBWD7KMN6E7ZROKPYPFLRUJFG": "sUSD:GCHW7CWI7GMIYQYFXMFJNJX5645XGWIINIAEQK3SABQO6CAYL5T7JYIH",
-				"CBY4MSZXK5L4HDMJHDXQLNLOA5MM5BIGCHQYMRG7ZAFY34UNU4UXPEJJ": "LMNR:GALUVE2YREE6NU4T2746XL7XORCEY5NVDJ7WADGWANUZWQJZ3PTP5PHB",
-			})}
-			rt, err := src.Quote(context.Background(), req)
-			require.NoError(t, err)
+			rt, m := xoxnoHopQuote(t, c, lifiFixture(t, c.fixture))
 			assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("attached")))
 			for _, p := range rt.Paths {
 				for _, h := range p.Hops {
@@ -147,6 +160,76 @@ func TestLifiXoxnoHopAmountsAttached(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// editSwapStep rewrites the fixture's swap step through edit; with add, it
+// appends a copy of the step and edits the copy instead.
+func editSwapStep(t *testing.T, fixture string, add bool, edit func(step map[string]any)) []byte {
+	t.Helper()
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(lifiFixture(t, fixture), &raw))
+	steps := raw["includedSteps"].([]any)
+	for _, s := range steps {
+		if step := s.(map[string]any); step["type"] == "swap" {
+			if add {
+				b, err := json.Marshal(step)
+				require.NoError(t, err)
+				step = map[string]any{}
+				require.NoError(t, json.Unmarshal(b, &step))
+				raw["includedSteps"] = append(steps, step)
+			}
+			edit(step)
+			break
+		}
+	}
+	body, err := json.Marshal(raw)
+	require.NoError(t, err)
+	return body
+}
+
+// A swap step that does not tie to the transaction is not used, so the split
+// is sized from the net input and the hop amounts are withheld.
+func TestLifiXoxnoHopAmountsWithheldWithoutTheSwapStep(t *testing.T) {
+	fee := func(step map[string]any) map[string]any {
+		return step["estimate"].(map[string]any)["feeCosts"].([]any)[0].(map[string]any)
+	}
+	cases := map[string]func(t *testing.T, c xoxnoCase) []byte{
+		"step input is not what the auth tree moves in": func(t *testing.T, c xoxnoCase) []byte {
+			return editSwapStep(t, c.fixture, false, func(s map[string]any) {
+				s["action"].(map[string]any)["fromAmount"] = "997500001"
+			})
+		},
+		"step fee in another token": func(t *testing.T, c xoxnoCase) []byte {
+			return editSwapStep(t, c.fixture, false, func(s map[string]any) {
+				fee(s)["token"].(map[string]any)["address"] = usdcContract
+			})
+		},
+		"step fee is the whole input": func(t *testing.T, c xoxnoCase) []byte {
+			return editSwapStep(t, c.fixture, false, func(s map[string]any) { fee(s)["amount"] = "997500000" })
+		},
+		// The second step lists no fee and no hops, so only the one-step rule
+		// refuses it.
+		"two swap steps": func(t *testing.T, c xoxnoCase) []byte {
+			return editSwapStep(t, c.fixture, true, func(s map[string]any) {
+				est := s["estimate"].(map[string]any)
+				est["feeCosts"], est["hops"] = []any{}, []any{}
+			})
+		},
+	}
+	for _, c := range xoxnoCases {
+		for name, body := range cases {
+			t.Run(c.fixture+"/"+name, func(t *testing.T) {
+				rt, m := xoxnoHopQuote(t, c, body(t, c))
+				assert.Equal(t, 0, testutil.CollectAndCount(m.UnknownHops), "the route was read, not collapsed")
+				assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("mismatch")))
+				for _, p := range rt.Paths {
+					for _, h := range p.Hops {
+						assert.Empty(t, h.ToAmount)
+					}
+				}
+			})
+		}
 	}
 }
 

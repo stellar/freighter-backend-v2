@@ -153,6 +153,7 @@ func (s *LifiSource) Quote(ctx context.Context, req types.SwapQuoteRequest) (*ty
 	if err != nil {
 		return nil, fmt.Errorf("lifi: %w: %v", ErrLifiMissingTx, err)
 	}
+	call.SwapStepIn, call.SwapStepFee = lifiSwapStep(q, fromContract)
 
 	toAmount, ok := new(big.Int).SetString(q.Estimate.ToAmount, 10)
 	if !ok {
