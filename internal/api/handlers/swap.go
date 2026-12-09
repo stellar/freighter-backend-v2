@@ -80,7 +80,11 @@ func decodeSwapBody(w http.ResponseWriter, r *http.Request, dst any) *httperror.
 		}
 		return httperror.BadRequest("invalid request body", err)
 	}
-	if countElements(body, maxSwapElements+1) > maxSwapElements {
+	n, err := countElements(body, maxSwapElements+1)
+	if err != nil {
+		return httperror.BadRequest("invalid request body", err)
+	}
+	if n > maxSwapElements {
 		return swapBadRequest("too many paths or hops")
 	}
 	// json.Unmarshal, unlike Decoder.Decode, refuses trailing data.
@@ -92,14 +96,20 @@ func decodeSwapBody(w http.ResponseWriter, r *http.Request, dst any) *httperror.
 
 // countElements counts the elements of every array in b, stopping at limit.
 // A token scan builds no values, so its cost is bounded by the body size.
-func countElements(b []byte, limit int) int {
+// UseNumber keeps Token() from refusing a number json.Unmarshal would accept;
+// any other error means the scan stopped early, so its count proves nothing.
+func countElements(b []byte, limit int) (int, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
 	var inArray []bool // one entry per open container
 	n := 0
 	for n < limit {
 		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return n, nil
+		}
 		if err != nil {
-			return n
+			return n, err
 		}
 		d, isDelim := tok.(json.Delim)
 		if isDelim && (d == ']' || d == '}') {
@@ -113,7 +123,7 @@ func countElements(b []byte, limit int) int {
 			inArray = append(inArray, d == '[')
 		}
 	}
-	return n
+	return n, nil
 }
 
 // unitsFor is the precision an amount is checked at here. A token's decimals
@@ -207,7 +217,7 @@ func (h *SwapHandler) Build(w http.ResponseWriter, r *http.Request) error {
 	if herr := validateSwapCommon(req.Network, req.Account, req.FromAsset, req.ToAsset, req.Amount); herr != nil {
 		return herr
 	}
-	if req.Source == "" {
+	if !swap.IsSource(req.Source) {
 		return swapBadRequest("invalid source")
 	}
 	// validateSwapCommon already parsed both assets.

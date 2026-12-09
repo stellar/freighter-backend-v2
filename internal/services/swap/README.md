@@ -30,6 +30,8 @@ timeouts, panics, route validation, ranking and metrics for all of them.
    - Add the flags to `cmd/serve/serve.go`. A required value (such as an API
      key) gets a startup check there.
    - Add the constructor call next to the others in `internal/api/serve.go`.
+   - Add its name to `IsSource` (`source.go`); the build handler refuses any
+     other `source`.
    - Add the env vars to `configs/.toml-EXAMPLE`.
 5. **Operate it.** Metrics need nothing new:
    `freighter_swap_source_requests_total` is labelled by `Name()`. Add the

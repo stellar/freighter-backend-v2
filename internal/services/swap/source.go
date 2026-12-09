@@ -8,6 +8,13 @@ import (
 	"github.com/stellar/freighter-backend-v2/internal/types"
 )
 
+// IsSource reports whether name is a source's Name(). The build handler
+// refuses any other "source" before it reaches the router or a log line, so a
+// new source must be added here or every one of its builds is refused.
+func IsSource(name string) bool {
+	return name == classicName || name == lifiName
+}
+
 // Source is one liquidity venue that can quote a swap and build its
 // transaction. checkSourceContract (source_contract_test.go) checks the route
 // shape, ctx cancellation and the transaction's account and expiry; the

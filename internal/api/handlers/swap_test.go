@@ -370,6 +370,8 @@ func TestSwapBuild_ElementBound(t *testing.T) {
 		"too many hops":      emptyHopsBody(1, maxSwapElements),
 		"split across paths": emptyHopsBody(2, maxSwapElements/2),
 		"repeated key":       strings.Replace(good, `"timeout":180}`, `"timeout":180,"paths":[`+onePath(maxSwapElements/2)+`],"paths":[`+onePath(maxSwapElements/2)+`]}`, 1),
+		// encoding/json's Token() rejects a number outside float64 range that Unmarshal skips.
+		"after an out-of-range number": strings.Replace(emptyHopsBody(1, maxSwapElements), `{`, `{"x":1e999,`, 1),
 	}
 	for name, body := range over {
 		t.Run(name, func(t *testing.T) {
@@ -411,6 +413,7 @@ func TestSwapBuild_Validation(t *testing.T) {
 	good := swapBuildBody("XLM", swapUSDC, "10")
 	cases := map[string]string{
 		"missing source": strings.Replace(good, `"source":"classic"`, `"source":""`, 1),
+		"unknown source": strings.Replace(good, `"source":"classic"`, `"source":"`+strings.Repeat("x", 64<<10)+`"`, 1),
 		"bad minOut":     strings.Replace(good, `"minOut":"9.5"`, `"minOut":"x"`, 1),
 		"zero minOut":    strings.Replace(good, `"minOut":"9.5"`, `"minOut":"0"`, 1),
 		"fee over int64": strings.Replace(good, `"fee":"0.00001"`, `"fee":"922337203685.4775808"`, 1),
