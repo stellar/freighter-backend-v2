@@ -123,6 +123,33 @@ func TestLifiXoxnoSplitRoute(t *testing.T) {
 	assert.Equal(t, big.NewInt(997_500_000), new(big.Int).Add(amounts[0], amounts[1]))
 }
 
+// LI.FI's hop estimates start after XOXNO's own fee, below the net input the
+// paths are sized from; the hops still match, so the amounts are attached.
+func TestLifiXoxnoHopAmountsAttached(t *testing.T) {
+	for _, c := range xoxnoCases {
+		t.Run(c.fixture, func(t *testing.T) {
+			env := decodeEnv(t, xoxnoQuote(t, c.fixture).TransactionRequest.Data)
+			m := metrics.NewSwap(prometheus.NewRegistry())
+			req := lifiReq("100")
+			req.Account, req.ToAsset = xoxnoTestAccount, c.toAsset
+			src := xoxnoSource(t, env, lifiFixture(t, c.fixture), m)
+			// The middle tokens are SACs, so their hops have decimals.
+			src.cfg.RPC = &fakeDecimalsRPC{fn: decimalsOf(7), ledger: instanceEntries(t, map[string]string{
+				"CDFZUVS5YNLXU7VENKOUDEOHCJGKQNVUBWD7KMN6E7ZROKPYPFLRUJFG": "sUSD:GCHW7CWI7GMIYQYFXMFJNJX5645XGWIINIAEQK3SABQO6CAYL5T7JYIH",
+				"CBY4MSZXK5L4HDMJHDXQLNLOA5MM5BIGCHQYMRG7ZAFY34UNU4UXPEJJ": "LMNR:GALUVE2YREE6NU4T2746XL7XORCEY5NVDJ7WADGWANUZWQJZ3PTP5PHB",
+			})}
+			rt, err := src.Quote(context.Background(), req)
+			require.NoError(t, err)
+			assert.Equal(t, 1.0, testutil.ToFloat64(m.HopAmounts.WithLabelValues("attached")))
+			for _, p := range rt.Paths {
+				for _, h := range p.Hops {
+					assert.NotEmpty(t, h.ToAmount)
+				}
+			}
+		})
+	}
+}
+
 func TestLifiXoxnoNetInputIsFromTheAuthTree(t *testing.T) {
 	env := decodeEnv(t, xoxnoQuote(t, xoxnoEURCFixture).TransactionRequest.Data)
 	call, err := decodeLifiCall(env)

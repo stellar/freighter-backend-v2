@@ -87,7 +87,8 @@ func TestLifiHopAmountsAttached(t *testing.T) {
 }
 
 // The estimate's venue names are not read: the route's venues come from the
-// transaction, and a hop is matched by position, tokens, pool and input.
+// transaction, and a hop is matched by position, tokens, pool and its path's
+// share of the input.
 func TestLifiHopAmountsIgnoreEstimateVenue(t *testing.T) {
 	body := editHops(t, func(h []any) []any {
 		for _, hop := range h {
@@ -152,18 +153,13 @@ func TestLifiHopAmountsWithheld(t *testing.T) {
 			},
 			labelUSDC: true, result: "mismatch",
 		},
-		"input differs from the transaction": {
-			body: func(t *testing.T) []byte {
-				return editHops(t, func(h []any) []any { h[0].(map[string]any)["fromAmount"] = "1"; return h })
-			},
-			labelUSDC: true, result: "mismatch",
-		},
-		// Same shares, so only an exact input comparison can catch it.
-		"inputs scaled from the transaction": {
+		// Same hops by position and token, so only the inputs' shares tell
+		// the paths apart.
+		"path inputs swapped": {
 			body: func(t *testing.T) []byte {
 				return editHops(t, func(h []any) []any {
-					h[0].(map[string]any)["fromAmount"] = "6309867820"
-					h[1].(map[string]any)["fromAmount"] = "18929603462"
+					h[0].(map[string]any)["fromAmount"], h[1].(map[string]any)["fromAmount"] =
+						h[1].(map[string]any)["fromAmount"], h[0].(map[string]any)["fromAmount"]
 					return h
 				})
 			},

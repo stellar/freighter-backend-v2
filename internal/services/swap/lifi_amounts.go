@@ -25,11 +25,13 @@ type LifiHop struct {
 }
 
 // lifiHopAmounts returns each hop's raw output amount, aligned with paths, or
-// nil and the reason. Paths and amounts (each path's amount_in) come from the
-// signed transaction, so an estimate is used only when its hops match them hop
-// for hop (position, tokens, pool) and each path's first-hop input equals
-// amount_in; otherwise the route is shown without amounts rather than with
-// numbers for a route not being signed. The estimate's venue names are not
+// nil and the reason. Paths come from the signed transaction, so an estimate
+// is used only when its hops match them hop for hop (position, tokens, pool);
+// otherwise the route is shown without amounts rather than with numbers for a
+// route not being signed. Each path's share of the estimate's input must
+// match its share of amounts, not the amount itself: an aggregator can take
+// its own fee before splitting, so the estimate's first hops start below the
+// input the transaction moves. The estimate's venue names are not
 // read: the transaction decides the venues, and a new LI.FI source must not
 // withhold amounts. Call it before labelSACHops: it compares contract IDs.
 func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, label func(string) string) ([][]*big.Int, string) {
@@ -52,7 +54,7 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, la
 		return nil, "mismatch"
 	}
 	out := make([][]*big.Int, len(paths))
-	seen := make([]bool, len(paths))
+	ins := make([]*big.Int, len(paths))
 	for _, h := range hops {
 		if h.Path < 0 || h.Path >= len(paths) {
 			return nil, "mismatch"
@@ -73,19 +75,46 @@ func lifiHopAmounts(q *LifiQuote, paths []types.SwapPath, amounts []*big.Int, la
 		}
 		if j == 0 {
 			in, ok := new(big.Int).SetString(h.FromAmount, 10)
-			if !ok || in.Cmp(amounts[h.Path]) != 0 {
+			if !ok || in.Sign() <= 0 {
 				return nil, "mismatch"
 			}
-			seen[h.Path] = true
+			ins[h.Path] = in
 		}
 		out[h.Path] = append(out[h.Path], amt)
 	}
 	for i := range paths {
-		if len(out[i]) != len(paths[i].Hops) || !seen[i] {
+		if len(out[i]) != len(paths[i].Hops) || ins[i] == nil {
 			return nil, "mismatch"
 		}
 	}
+	if !sameShares(ins, amounts) {
+		return nil, "mismatch"
+	}
 	return out, "attached"
+}
+
+// sameShares reports whether each ins[i]/sum(ins) is within 1 bp of
+// amounts[i]/sum(amounts); integer rounding of a fee taken before the split
+// moves a share by far less.
+func sameShares(ins, amounts []*big.Int) bool {
+	sumIn, sumAmt := new(big.Int), new(big.Int)
+	for i := range ins {
+		if amounts[i] == nil || amounts[i].Sign() <= 0 {
+			return false
+		}
+		sumIn.Add(sumIn, ins[i])
+		sumAmt.Add(sumAmt, amounts[i])
+	}
+	// |in*sumAmt - amt*sumIn| * 10000 <= sumIn*sumAmt
+	limit := new(big.Int).Mul(sumIn, sumAmt)
+	for i := range ins {
+		d := new(big.Int).Mul(ins[i], sumAmt)
+		d.Sub(d, new(big.Int).Mul(amounts[i], sumIn)).Abs(d).Mul(d, big.NewInt(10000))
+		if d.Cmp(limit) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // setHopAmounts formats raw onto the labelled paths, or sets none: a route
