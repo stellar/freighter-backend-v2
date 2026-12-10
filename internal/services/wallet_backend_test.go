@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1187,6 +1188,12 @@ func TestPreviewTransaction_CallsNotPreviewed(t *testing.T) {
 		"the second simulation needs a call the auth lacks":   ok(sourceAccountAuthEntry(authEntryInvocation(t, "swap", authEntryInvocation(t, "burn")))),
 		"the second simulation needs a tree the auth lacks":   ok(sourceAccountAuthEntry(swap), sourceAccountAuthEntry(authEntryInvocation(t, "claim"))),
 		"the second simulation starts from another root call": ok(sourceAccountAuthEntry(authEntryInvocation(t, "transfer"))),
+		"the second simulation changes the account differently": func() (int, string) {
+			return 200, strings.Replace(simulationBody(sourceAccountAuthEntry(swap)), `"amount": "5000000"`, `"amount": "9000000"`, 1)
+		},
+		"the second simulation does not change the account": func() (int, string) {
+			return 200, strings.Replace(simulationBody(sourceAccountAuthEntry(swap)), authEntrySigner, authEntryOther, 1)
+		},
 	}
 	for name, withoutAuth := range notCompared {
 		t.Run(name+" returns the rows with calls_compared false", func(t *testing.T) {

@@ -9,6 +9,8 @@ import (
 	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/stellar/freighter-backend-v2/internal/utils"
 )
 
 func sourceAccountAuthEntry(invocation xdr.SorobanAuthorizedInvocation) xdr.SorobanAuthorizationEntry {
@@ -147,6 +149,30 @@ func TestNewTransactionAuth(t *testing.T) {
 			got, err := newTransactionAuth(transactionXDR, authEntrySigner)
 			require.NoError(t, err, name)
 			assert.Nil(t, got, name)
+		}
+	})
+
+	t.Run("an entry the account signs as a delegate is not compared", func(t *testing.T) {
+		t.Parallel()
+		signer, err := utils.ScAddressFromString(authEntrySigner)
+		require.NoError(t, err)
+		delegate := xdr.SorobanDelegateSignature{Address: *signer, Signature: xdr.ScVal{Type: xdr.ScValTypeScvVoid}}
+		other, err := utils.ScAddressFromString(authEntryOther)
+		require.NoError(t, err)
+		nested := xdr.SorobanDelegateSignature{Address: *other, Signature: xdr.ScVal{Type: xdr.ScValTypeScvVoid}, NestedDelegates: []xdr.SorobanDelegateSignature{delegate}}
+		for name, delegates := range map[string][]xdr.SorobanDelegateSignature{"delegate": {delegate}, "nested delegate": {nested}} {
+			entry := xdr.SorobanAuthorizationEntry{
+				Credentials: xdr.SorobanCredentials{
+					Type: xdr.SorobanCredentialsTypeSorobanCredentialsAddressWithDelegates,
+					AddressWithDelegates: &xdr.SorobanAddressCredentialsWithDelegates{
+						AddressCredentials: xdr.SorobanAddressCredentials{Address: *other, Signature: xdr.ScVal{Type: xdr.ScValTypeScvVoid}},
+						Delegates:          delegates,
+					},
+				},
+				RootInvocation: swap,
+			}
+			_, err := newTransactionAuth(authTransactionXDR(t, authEntryOther, "", entry), authEntrySigner)
+			require.ErrorIs(t, err, ErrAuthEntryDelegate, name)
 		}
 	})
 

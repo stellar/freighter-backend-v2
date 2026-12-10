@@ -37,6 +37,10 @@ const maxAuthEntryCalls = 100
 // ErrAuthEntryTooLarge: the entry has more calls than maxAuthEntryCalls.
 var ErrAuthEntryTooLarge = errors.New("auth entry has too many calls")
 
+// ErrAuthEntryDelegate: the account signs an entry as a delegate of another
+// address, so the entry's calls are not compared.
+var ErrAuthEntryDelegate = errors.New("auth entry is signed as a delegate")
+
 // ErrAuthEntryInsufficient: the simulated call needs an authorization from the
 // account that the entry does not include.
 var ErrAuthEntryInsufficient = errors.New("auth entry does not cover the simulated call")
@@ -151,22 +155,27 @@ type authorizedTree struct {
 func callsNotPreviewed(recorded []xdr.SorobanAuthorizationEntry, accountAddress, sourceAccount string, authorized []authorizedTree) ([]types.CallNotPreviewed, error) {
 	// Each recorded tree is matched to the first unused tree with the same root
 	// call. One authorized tree covers one recorded tree.
+	roots := make([][]byte, len(authorized))
+	for j := range authorized {
+		root, err := authorized[j].Invocation.Function.MarshalBinary()
+		if err != nil {
+			return nil, fmt.Errorf("encoding an authorized function: %w", err)
+		}
+		roots[j] = root
+	}
 	used := make([]*xdr.SorobanAuthorizedInvocation, len(authorized))
 	for i := range recorded {
 		address, ok := credentialsAddress(recorded[i].Credentials, sourceAccount)
 		if !ok || address != accountAddress {
 			continue
 		}
+		root, err := recorded[i].RootInvocation.Function.MarshalBinary()
+		if err != nil {
+			return nil, fmt.Errorf("encoding a recorded function: %w", err)
+		}
 		matched := false
 		for j := range authorized {
-			if used[j] != nil {
-				continue
-			}
-			same, err := sameFunction(authorized[j].Invocation.Function, recorded[i].RootInvocation.Function)
-			if err != nil {
-				return nil, err
-			}
-			if same {
+			if used[j] == nil && bytes.Equal(roots[j], root) {
 				used[j], matched = &recorded[i].RootInvocation, true
 				break
 			}
@@ -234,18 +243,6 @@ func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entryIndex *int, en
 	return calls, nil
 }
 
-func sameFunction(a, b xdr.SorobanAuthorizedFunction) (bool, error) {
-	aBytes, err := a.MarshalBinary()
-	if err != nil {
-		return false, fmt.Errorf("encoding an authorized function: %w", err)
-	}
-	bBytes, err := b.MarshalBinary()
-	if err != nil {
-		return false, fmt.Errorf("encoding a recorded function: %w", err)
-	}
-	return bytes.Equal(aBytes, bBytes), nil
-}
-
 // credentialsAddress returns the address an entry is for. Source account
 // credentials are for sourceAccount, or for no address when it is "".
 func credentialsAddress(credentials xdr.SorobanCredentials, sourceAccount string) (string, bool) {
@@ -264,6 +261,25 @@ func credentialsAddress(credentials xdr.SorobanCredentials, sourceAccount string
 	}
 	address, err := scAddress.String()
 	return address, err == nil
+}
+
+// isDelegate reports whether address signs an entry as a delegate of the
+// entry's own address.
+func isDelegate(credentials xdr.SorobanCredentials, address string) bool {
+	withDelegates, ok := credentials.GetAddressWithDelegates()
+	return ok && hasDelegate(withDelegates.Delegates, address)
+}
+
+func hasDelegate(delegates []xdr.SorobanDelegateSignature, address string) bool {
+	for i := range delegates {
+		if delegate, err := delegates[i].Address.String(); err == nil && delegate == address {
+			return true
+		}
+		if hasDelegate(delegates[i].NestedDelegates, address) {
+			return true
+		}
+	}
+	return false
 }
 
 // newCallNotPreviewed describes one call of an entry.

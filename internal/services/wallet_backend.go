@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -407,6 +408,13 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 	recorded, err := decodeRecordedAuth(recordedSimulation.result)
 	if err != nil {
 		return nil, err
+	}
+	// The rows are from the first simulation and the calls from the second, so
+	// the comparison only holds when both change the account the same way.
+	withoutAuthRows := mapTransactionPreview(recordedSimulation.result, accountAddress).StateChanges
+	if !reflect.DeepEqual(preview.StateChanges, withoutAuthRows) {
+		preview.CallsCompared = false
+		return preview, nil
 	}
 	calls, err := callsNotPreviewed(recorded, accountAddress, txAuth.SourceAccount, txAuth.Authorized)
 	if err != nil {

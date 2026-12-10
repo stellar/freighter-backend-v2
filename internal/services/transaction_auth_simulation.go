@@ -19,8 +19,9 @@ type transactionAuth struct {
 }
 
 // newTransactionAuth reads the auth a transaction carries for accountAddress.
-// It returns nil when the transaction carries none, and
-// ErrAuthEntryTooLarge when the trees have more calls than maxAuthEntryCalls.
+// It returns nil when the transaction carries none,
+// ErrAuthEntryTooLarge when the trees have more calls than maxAuthEntryCalls,
+// and ErrAuthEntryDelegate when the account signs an entry as a delegate.
 func newTransactionAuth(transactionXDR, accountAddress string) (*transactionAuth, error) {
 	var envelope xdr.TransactionEnvelope
 	if err := xdr.SafeUnmarshalBase64(transactionXDR, &envelope); err != nil {
@@ -51,6 +52,9 @@ func newTransactionAuth(transactionXDR, accountAddress string) (*transactionAuth
 	var authorized []authorizedTree
 	calls := 0
 	for i := range invoke.Auth {
+		if isDelegate(invoke.Auth[i].Credentials, accountAddress) {
+			return nil, ErrAuthEntryDelegate
+		}
 		address, ok := credentialsAddress(invoke.Auth[i].Credentials, sourceAccount)
 		if !ok || address != accountAddress {
 			continue
