@@ -11,11 +11,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -995,4 +998,457 @@ func TestToPaginationInfo_NilSafe(t *testing.T) {
 	t.Parallel()
 	got := toPaginationInfo(nil)
 	assert.Equal(t, types.PaginationInfo{}, got, "nil pi must return zero PaginationInfo")
+}
+
+func TestPreviewTransaction(t *testing.T) {
+	const happyBody = `{"data": {"simulateStateChanges": {
+		"latestLedger": 123,
+		"stateChanges": [
+			{"__typename": "SimulatedBalanceChange", "category": "BALANCE", "reason": "DEBIT", "accountAddress": "GSENDER", "operationIndex": null, "balanceTokenId": "CXLM", "amount": "100"},
+			{"__typename": "SimulatedBalanceChange", "category": "BALANCE", "reason": "DEBIT", "accountAddress": "GSENDER", "operationIndex": 0, "balanceTokenId": "CUSDC", "amount": "5000000"}
+		],
+		"tokens": [{"tokenId": "CUSDC", "code": "USDC", "issuer": "GISSUER", "name": null, "symbol": null, "decimals": 7}],
+		"authEntries": []
+	}}}`
+
+	t.Run("happy path forwards the XDR and maps the result", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			assert.Equal(t, "AAAA", vars["transactionXdr"])
+			return 200, happyBody
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), "AAAA", "GSENDER", types.PUBLIC)
+		require.NoError(t, err)
+		assert.Equal(t, uint32(123), got.LatestLedger)
+		require.Len(t, got.StateChanges, 1, "the fee row is dropped")
+		assert.Equal(t, []types.CallNotPreviewed{}, got.CallsNotPreviewed)
+		debit, ok := got.StateChanges[0].(*types.SimulatedBalanceChange)
+		require.True(t, ok, "expected *SimulatedBalanceChange, got %T", got.StateChanges[0])
+		assert.Equal(t, "BalanceChange", debit.Variant)
+		require.NotNil(t, debit.OperationIndex)
+		assert.Equal(t, int32(0), *debit.OperationIndex)
+		assert.Equal(t, "GSENDER", debit.AccountAddress)
+		require.Len(t, got.Tokens, 1)
+		assert.Equal(t, "CUSDC", got.Tokens[0].TokenID)
+	})
+
+	for _, code := range []string{types.SimulationCodeInvalidTransactionXDR, types.SimulationCodeUnsupportedTransaction, types.SimulationCodeSimulationFailed} {
+		t.Run(code+" is a rejection, not an upstream error", func(t *testing.T) {
+			t.Parallel()
+			server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+				return 200, `{"data": null, "errors": [{"message": "cannot preview", "extensions": {"code": "` + code + `"}}]}`
+			})
+			defer server.Close()
+
+			reg := prometheus.NewRegistry()
+			svc := newTestWalletBackendServiceWithMetrics(t, server.URL, metrics.NewService(reg))
+			got, err := svc.PreviewTransaction(context.Background(), "AAAA", "GSENDER", types.PUBLIC)
+			assert.Nil(t, got)
+			var rejected *types.SimulationRejectedError
+			require.True(t, errors.As(err, &rejected), "expected SimulationRejectedError, got %v", err)
+			assert.Equal(t, code, rejected.Code)
+			assert.Equal(t, "cannot preview", rejected.Message)
+			var upErr *metrics.UpstreamError
+			assert.False(t, errors.As(err, &upErr))
+			assert.Equal(t, float64(1), testutilCounterValue(t, reg, "freighter_service_calls_total", map[string]string{"service": "wallet-backend", "method": "PreviewTransaction", "network": types.PUBLIC}))
+			assert.Equal(t, float64(0), testutilCounterValue(t, reg, "freighter_service_errors_total", nil))
+		})
+	}
+
+	t.Run("any other GraphQL error is an upstream error", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			return 200, `{"data": null, "errors": [{"message": "boom", "extensions": {"code": "INTERNAL_ERROR"}}]}`
+		})
+		defer server.Close()
+
+		reg := prometheus.NewRegistry()
+		svc := newTestWalletBackendServiceWithMetrics(t, server.URL, metrics.NewService(reg))
+		_, err := svc.PreviewTransaction(context.Background(), "AAAA", "GSENDER", types.PUBLIC)
+		var upErr *metrics.UpstreamError
+		require.True(t, errors.As(err, &upErr), "expected UpstreamError, got %v", err)
+		assert.Equal(t, "graphql_error", upErr.Kind)
+		assert.Equal(t, float64(1), testutilCounterValue(t, reg, "freighter_service_errors_total", nil))
+	})
+
+	t.Run("HTTP 500 is an upstream error", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			return 500, `oops`
+		})
+		defer server.Close()
+
+		_, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), "AAAA", "GSENDER", types.PUBLIC)
+		var upErr *metrics.UpstreamError
+		require.True(t, errors.As(err, &upErr), "expected UpstreamError, got %v", err)
+		assert.Equal(t, 500, upErr.Code)
+	})
+
+	t.Run("unconfigured network errors before any call", func(t *testing.T) {
+		t.Parallel()
+		_, err := newTestWalletBackendService(t, "http://unused.invalid").PreviewTransaction(context.Background(), "AAAA", "GSENDER", types.TESTNET)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "not configured")
+	})
+}
+
+func TestPreviewTransaction_CallsNotPreviewed(t *testing.T) {
+	swap := authEntryInvocation(t, "swap", authEntryInvocation(t, "transfer"))
+	transactionXDR := authTransactionXDR(t, authEntrySigner, "", sourceAccountAuthEntry(swap), recordedAuthEntry(t, authEntryOther, swap))
+
+	const rejectedBody = `{"data": null, "errors": [{"message": "cannot preview", "extensions": {"code": "SIMULATION_FAILED"}}]}`
+	simulationBody := func(recorded ...xdr.SorobanAuthorizationEntry) string {
+		encoded := make([]string, len(recorded))
+		for i, entry := range recorded {
+			var err error
+			encoded[i], err = xdr.MarshalBase64(entry)
+			require.NoError(t, err)
+		}
+		authEntries, err := json.Marshal(encoded)
+		require.NoError(t, err)
+		return `{"data": {"simulateStateChanges": {
+			"latestLedger": 123,
+			"stateChanges": [
+				{"__typename": "SimulatedBalanceChange", "category": "BALANCE", "reason": "DEBIT", "accountAddress": "` + authEntrySigner + `", "operationIndex": 0, "balanceTokenId": "CUSDC", "amount": "5000000"}
+			],
+			"tokens": [],
+			"authEntries": ` + string(authEntries) + `
+		}}}`
+	}
+	// newServer answers the simulation of the transaction as given with
+	// withAuth, and the one with its auth removed with withoutAuth.
+	newServer := func(t *testing.T, withAuth, withoutAuth func() (int, string)) (*httptest.Server, *atomic.Int32) {
+		var withoutAuthCalls atomic.Int32
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			sent, ok := vars["transactionXdr"].(string)
+			require.True(t, ok)
+			if sent == transactionXDR {
+				return withAuth()
+			}
+			withoutAuthCalls.Add(1)
+			assert.Empty(t, operationAuth(t, sent), "the second simulation has no auth attached")
+			return withoutAuth()
+		})
+		return server, &withoutAuthCalls
+	}
+	ok := func(recorded ...xdr.SorobanAuthorizationEntry) func() (int, string) {
+		return func() (int, string) { return 200, simulationBody(recorded...) }
+	}
+
+	transferCall := types.CallNotPreviewed{AuthEntryIndex: ptr(0), ContractID: authEntryContract, Function: "transfer", Path: []int{0}}
+	swapCall := types.CallNotPreviewed{AuthEntryIndex: ptr(0), ContractID: authEntryContract, Function: "swap", Path: []int{}}
+	compared := map[string]struct {
+		recorded []xdr.SorobanAuthorizationEntry
+		want     []types.CallNotPreviewed
+	}{
+		"the simulation used every call":         {recorded: []xdr.SorobanAuthorizationEntry{sourceAccountAuthEntry(swap)}, want: []types.CallNotPreviewed{}},
+		"the simulation did not use a sub-call":  {recorded: []xdr.SorobanAuthorizationEntry{sourceAccountAuthEntry(authEntryInvocation(t, "swap"))}, want: []types.CallNotPreviewed{transferCall}},
+		"the simulation needed no auth":          {want: []types.CallNotPreviewed{swapCall, transferCall}},
+		"only another address's auth was needed": {recorded: []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntryOther, swap)}, want: []types.CallNotPreviewed{swapCall, transferCall}},
+	}
+	for name, tc := range compared {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The rows come from the transaction as given, not from the second simulation.
+			server, withoutAuthCalls := newServer(t, ok(), ok(tc.recorded...))
+			defer server.Close()
+
+			got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), transactionXDR, authEntrySigner, types.PUBLIC)
+			require.NoError(t, err)
+			require.Len(t, got.StateChanges, 1)
+			assert.True(t, got.CallsCompared)
+			assert.Equal(t, tc.want, got.CallsNotPreviewed)
+			assert.Equal(t, int32(1), withoutAuthCalls.Load())
+		})
+	}
+
+	t.Run("auth rooted at a nested call is compared with the tree recorded for that call", func(t *testing.T) {
+		t.Parallel()
+		// The top-level call is swap. The account's auth starts at transfer.
+		nested := authEntryInvocation(t, "transfer", authEntryInvocation(t, "claim"))
+		nestedXDR := authTransactionXDR(t, authEntrySigner, "", sourceAccountAuthEntry(nested))
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			if vars["transactionXdr"] == nestedXDR {
+				return 200, simulationBody()
+			}
+			return 200, simulationBody(sourceAccountAuthEntry(authEntryInvocation(t, "transfer")))
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), nestedXDR, authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		assert.True(t, got.CallsCompared)
+		assert.Equal(t, []types.CallNotPreviewed{{AuthEntryIndex: ptr(0), ContractID: authEntryContract, Function: "claim", Path: []int{0}}}, got.CallsNotPreviewed)
+	})
+
+	notCompared := map[string]func() (int, string){
+		"the second simulation is rejected":                   func() (int, string) { return 200, rejectedBody },
+		"the second simulation needs a call the auth lacks":   ok(sourceAccountAuthEntry(authEntryInvocation(t, "swap", authEntryInvocation(t, "burn")))),
+		"the second simulation needs a tree the auth lacks":   ok(sourceAccountAuthEntry(swap), sourceAccountAuthEntry(authEntryInvocation(t, "claim"))),
+		"the second simulation starts from another root call": ok(sourceAccountAuthEntry(authEntryInvocation(t, "transfer"))),
+		"the second simulation changes the account differently": func() (int, string) {
+			return 200, strings.Replace(simulationBody(sourceAccountAuthEntry(swap)), `"amount": "5000000"`, `"amount": "9000000"`, 1)
+		},
+		"the second simulation does not change the account": func() (int, string) {
+			return 200, strings.Replace(simulationBody(sourceAccountAuthEntry(swap)), authEntrySigner, authEntryOther, 1)
+		},
+	}
+	for name, withoutAuth := range notCompared {
+		t.Run(name+" returns the rows with calls_compared false", func(t *testing.T) {
+			t.Parallel()
+			server, _ := newServer(t, ok(), withoutAuth)
+			defer server.Close()
+
+			reg := prometheus.NewRegistry()
+			svc := newTestWalletBackendServiceWithMetrics(t, server.URL, metrics.NewService(reg))
+			got, err := svc.PreviewTransaction(context.Background(), transactionXDR, authEntrySigner, types.PUBLIC)
+			require.NoError(t, err)
+			require.Len(t, got.StateChanges, 1)
+			assert.False(t, got.CallsCompared)
+			assert.Equal(t, []types.CallNotPreviewed{}, got.CallsNotPreviewed)
+			assert.Equal(t, float64(0), testutilCounterValue(t, reg, "freighter_service_errors_total", nil))
+		})
+	}
+
+	t.Run("too many calls for the account returns the rows with calls_compared false", func(t *testing.T) {
+		t.Parallel()
+		subCalls := make([]xdr.SorobanAuthorizedInvocation, maxAuthEntryCalls)
+		for i := range subCalls {
+			subCalls[i] = authEntryInvocation(t, "transfer")
+		}
+		large := authTransactionXDR(t, authEntrySigner, "", sourceAccountAuthEntry(authEntryInvocation(t, "swap", subCalls...)))
+		var calls atomic.Int32
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			calls.Add(1)
+			assert.Equal(t, large, vars["transactionXdr"])
+			return 200, simulationBody()
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), large, authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		require.Len(t, got.StateChanges, 1)
+		assert.False(t, got.CallsCompared)
+		assert.Equal(t, int32(1), calls.Load(), "there is no second simulation")
+	})
+
+	t.Run("a transaction with no auth for the account is simulated once", func(t *testing.T) {
+		t.Parallel()
+		othersOnly := authTransactionXDR(t, authEntryOther, "", sourceAccountAuthEntry(swap))
+		var calls atomic.Int32
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			calls.Add(1)
+			assert.Equal(t, othersOnly, vars["transactionXdr"])
+			return 200, simulationBody()
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), othersOnly, authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		assert.True(t, got.CallsCompared)
+		assert.Equal(t, []types.CallNotPreviewed{}, got.CallsNotPreviewed)
+		assert.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("a rejected transaction is a rejection whatever the second simulation says", func(t *testing.T) {
+		t.Parallel()
+		server, _ := newServer(t, func() (int, string) { return 200, rejectedBody }, ok(sourceAccountAuthEntry(swap)))
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), transactionXDR, authEntrySigner, types.PUBLIC)
+		assert.Nil(t, got)
+		var rejected *types.SimulationRejectedError
+		require.True(t, errors.As(err, &rejected), "expected SimulationRejectedError, got %v", err)
+		assert.Equal(t, types.SimulationCodeSimulationFailed, rejected.Code)
+	})
+
+	upstream := map[string]func() (int, string){
+		"an upstream failure of the second simulation": func() (int, string) { return 500, `oops` },
+		"recorded auth that does not decode": func() (int, string) {
+			return 200, `{"data": {"simulateStateChanges": {"latestLedger": 1, "stateChanges": [], "tokens": [], "authEntries": ["AAAA"]}}}`
+		},
+	}
+	for name, withoutAuth := range upstream {
+		t.Run(name+" is an error, not a preview", func(t *testing.T) {
+			t.Parallel()
+			server, _ := newServer(t, ok(), withoutAuth)
+			defer server.Close()
+
+			got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), transactionXDR, authEntrySigner, types.PUBLIC)
+			assert.Nil(t, got)
+			var upErr *metrics.UpstreamError
+			require.True(t, errors.As(err, &upErr), "expected UpstreamError, got %v", err)
+		})
+	}
+}
+
+func TestPreviewAuthEntry(t *testing.T) {
+	invocation := authEntryInvocation(t, "swap", authEntryInvocation(t, "transfer"))
+	authEntryXDR := authEntryPreimage(t, network.PublicNetworkPassphrase, invocation)
+
+	// simulationBody is a wallet-backend response with one row on the signer
+	// and the given recorded auth.
+	simulationBody := func(recorded ...xdr.SorobanAuthorizationEntry) string {
+		encoded := make([]string, len(recorded))
+		for i, entry := range recorded {
+			var err error
+			encoded[i], err = xdr.MarshalBase64(entry)
+			require.NoError(t, err)
+		}
+		authEntries, err := json.Marshal(encoded)
+		require.NoError(t, err)
+		return `{"data": {"simulateStateChanges": {
+			"latestLedger": 123,
+			"stateChanges": [
+				{"__typename": "SimulatedBalanceChange", "category": "BALANCE", "reason": "DEBIT", "accountAddress": "` + authEntrySigner + `", "operationIndex": 0, "balanceTokenId": "CUSDC", "amount": "5000000"}
+			],
+			"tokens": [],
+			"authEntries": ` + string(authEntries) + `
+		}}}`
+	}
+
+	t.Run("simulates the root call and returns the signer's rows", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			transactionXDR, ok := vars["transactionXdr"].(string)
+			require.True(t, ok)
+			var envelope xdr.TransactionEnvelope
+			require.NoError(t, xdr.SafeUnmarshalBase64(transactionXDR, &envelope))
+			op := envelope.Operations()[0].Body.MustInvokeHostFunctionOp()
+			assert.Empty(t, op.Auth, "the call is simulated with no auth attached")
+			assert.Equal(t, xdr.ScSymbol("swap"), op.HostFunction.MustInvokeContract().FunctionName)
+			return 200, simulationBody(recordedAuthEntry(t, authEntrySigner, invocation))
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), authEntryXDR, authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		assert.Equal(t, uint32(123), got.LatestLedger)
+		require.Len(t, got.StateChanges, 1)
+		assert.Equal(t, []types.CallNotPreviewed{}, got.CallsNotPreviewed)
+	})
+
+	swapCall := types.CallNotPreviewed{ContractID: authEntryContract, Function: "swap", Path: []int{}}
+	transferCall := types.CallNotPreviewed{ContractID: authEntryContract, Function: "transfer", Path: []int{0}}
+	partial := map[string]struct {
+		recorded []xdr.SorobanAuthorizationEntry
+		want     []types.CallNotPreviewed
+	}{
+		"recorded auth lacks an authorized sub-call": {
+			recorded: []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap"))},
+			want:     []types.CallNotPreviewed{transferCall},
+		},
+		"no auth recorded for the signer": {
+			want: []types.CallNotPreviewed{swapCall, transferCall},
+		},
+		"auth recorded for another address only": {
+			recorded: []xdr.SorobanAuthorizationEntry{recordedAuthEntry(t, authEntryOther, invocation)},
+			want:     []types.CallNotPreviewed{swapCall, transferCall},
+		},
+	}
+	for name, tc := range partial {
+		t.Run(name+" returns the rows and the calls not previewed", func(t *testing.T) {
+			t.Parallel()
+			server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+				return 200, simulationBody(tc.recorded...)
+			})
+			defer server.Close()
+
+			got, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), authEntryXDR, authEntrySigner, types.PUBLIC)
+			require.NoError(t, err)
+			require.Len(t, got.StateChanges, 1)
+			assert.Equal(t, tc.want, got.CallsNotPreviewed)
+		})
+	}
+
+	t.Run("a call that needs more than the entry allows is a rejection with no rows", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			return 200, simulationBody(recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap", authEntryInvocation(t, "transfer"), authEntryInvocation(t, "burn"))))
+		})
+		defer server.Close()
+
+		reg := prometheus.NewRegistry()
+		svc := newTestWalletBackendServiceWithMetrics(t, server.URL, metrics.NewService(reg))
+		got, err := svc.PreviewAuthEntry(context.Background(), authEntryXDR, authEntrySigner, types.PUBLIC)
+		assert.Nil(t, got)
+		var rejected *types.SimulationRejectedError
+		require.True(t, errors.As(err, &rejected), "expected SimulationRejectedError, got %v", err)
+		assert.Equal(t, types.SimulationCodeAuthEntryInsufficient, rejected.Code)
+		assert.Equal(t, float64(0), testutilCounterValue(t, reg, "freighter_service_errors_total", nil))
+	})
+
+	t.Run("an unusable entry is rejected before any call", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			t.Error("wallet-backend must not be called")
+			return 500, ``
+		})
+		defer server.Close()
+		reg := prometheus.NewRegistry()
+		svc := newTestWalletBackendServiceWithMetrics(t, server.URL, metrics.NewService(reg))
+		defer func() {
+			assert.Equal(t, float64(0), testutilCounterValue(t, reg, "freighter_service_calls_total", nil), "no call is counted")
+		}()
+
+		for name, entry := range map[string]string{
+			"not XDR":         "not base64!",
+			"another network": authEntryPreimage(t, network.TestNetworkPassphrase, invocation),
+			"another address": authEntryPreimageWithAddress(t, network.PublicNetworkPassphrase, authEntryOther, invocation),
+		} {
+			_, err := svc.PreviewAuthEntry(context.Background(), entry, authEntrySigner, types.PUBLIC)
+			var rejected *types.SimulationRejectedError
+			require.True(t, errors.As(err, &rejected), "%s: expected SimulationRejectedError, got %v", name, err)
+			assert.Equal(t, types.SimulationCodeInvalidAuthEntryXDR, rejected.Code, name)
+			assert.NotContains(t, rejected.Message, "base64", "decoder output is not sent to the client")
+		}
+	})
+
+	t.Run("an entry with too many calls is rejected before any call", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			t.Error("wallet-backend must not be called")
+			return 500, ``
+		})
+		defer server.Close()
+
+		subCalls := make([]xdr.SorobanAuthorizedInvocation, maxAuthEntryCalls)
+		for i := range subCalls {
+			subCalls[i] = authEntryInvocation(t, "transfer")
+		}
+		entry := authEntryPreimage(t, network.PublicNetworkPassphrase, authEntryInvocation(t, "swap", subCalls...))
+		_, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), entry, authEntrySigner, types.PUBLIC)
+		var rejected *types.SimulationRejectedError
+		require.True(t, errors.As(err, &rejected), "expected SimulationRejectedError, got %v", err)
+		assert.Equal(t, types.SimulationCodeUnsupportedTransaction, rejected.Code)
+	})
+
+	t.Run("a wallet-backend rejection passes through", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			return 200, `{"data": null, "errors": [{"message": "cannot preview", "extensions": {"code": "SIMULATION_FAILED"}}]}`
+		})
+		defer server.Close()
+
+		_, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), authEntryXDR, authEntrySigner, types.PUBLIC)
+		var rejected *types.SimulationRejectedError
+		require.True(t, errors.As(err, &rejected), "expected SimulationRejectedError, got %v", err)
+		assert.Equal(t, types.SimulationCodeSimulationFailed, rejected.Code)
+	})
+
+	t.Run("recorded auth that does not decode is an error, not a preview", func(t *testing.T) {
+		t.Parallel()
+		server := newTxFakeServer(t, func(_ string, _ map[string]interface{}) (int, string) {
+			return 200, `{"data": {"simulateStateChanges": {"latestLedger": 1, "stateChanges": [], "tokens": [], "authEntries": ["AAAA"]}}}`
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), authEntryXDR, authEntrySigner, types.PUBLIC)
+		assert.Nil(t, got)
+		var upstream *metrics.UpstreamError
+		require.True(t, errors.As(err, &upstream), "expected UpstreamError, got %v", err)
+		assert.Equal(t, "invalid_response", upstream.Kind)
+	})
 }

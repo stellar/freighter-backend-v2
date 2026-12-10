@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stellar/wallet-backend/pkg/wbclient"
 	"github.com/stellar/wallet-backend/pkg/wbclient/auth"
 	wbtypes "github.com/stellar/wallet-backend/pkg/wbclient/types"
@@ -304,7 +306,8 @@ func (w *walletBackendService) recordWBCall(method, network string, start time.T
 	dur := time.Since(start).Seconds()
 	w.svcMetrics.CallsTotal.WithLabelValues(walletBackendServiceName, method, network).Inc()
 	w.svcMetrics.CallDuration.WithLabelValues(walletBackendServiceName, method, network).Observe(dur)
-	if err != nil && !errors.Is(err, wbclient.ErrAccountNotFound) {
+	var rejected *types.SimulationRejectedError
+	if err != nil && !errors.Is(err, wbclient.ErrAccountNotFound) && !errors.As(err, &rejected) {
 		w.svcMetrics.ErrorsTotal.WithLabelValues(walletBackendServiceName, method, network, metrics.ClassifyError(err)).Inc()
 	}
 }
@@ -343,6 +346,186 @@ func (w *walletBackendService) GetAccountTransactions(ctx context.Context, addre
 		Data:       items,
 		Pagination: toPaginationInfo(conn.PageInfo),
 	}, nil
+}
+
+// PreviewTransaction previews the state changes an unsubmitted transaction
+// would produce on accountAddress. A transaction wallet-backend cannot preview
+// is returned as a *types.SimulationRejectedError so callers can tell it from
+// an upstream failure.
+//
+// When the transaction carries auth for the account, it is also simulated with
+// the auth removed, and the calls that auth allows are compared with what that
+// simulation used. The preview has CallsCompared false when they cannot be
+// compared.
+func (w *walletBackendService) PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (_ *types.TransactionPreview, err error) {
+	start := time.Now()
+	defer func() { w.recordWBCall("PreviewTransaction", network, start, err) }()
+
+	client := w.configureNetworkClient(network)
+	if client == nil {
+		return nil, fmt.Errorf("wallet backend client not configured for network: %s", network)
+	}
+
+	// Both simulations run at once, so the comparison adds no time.
+	type simulation struct {
+		result *wbtypes.SimulatedStateChanges
+		err    error
+	}
+	txAuth, authErr := newTransactionAuth(transactionXDR, accountAddress)
+	withoutAuth := make(chan simulation, 1)
+	if txAuth != nil {
+		go func() {
+			result, simErr := client.SimulateStateChanges(ctx, txAuth.TransactionXDR)
+			withoutAuth <- simulation{result: result, err: simErr}
+		}()
+	}
+
+	result, err := client.SimulateStateChanges(ctx, transactionXDR)
+	if err != nil {
+		if rejected := simulationRejection(err); rejected != nil {
+			return nil, rejected
+		}
+		return nil, classifyWBError(err)
+	}
+	preview := mapTransactionPreview(result, accountAddress)
+	if authErr != nil {
+		preview.CallsCompared = false
+		return preview, nil
+	}
+	if txAuth == nil {
+		return preview, nil
+	}
+
+	recordedSimulation := <-withoutAuth
+	if recordedSimulation.err != nil {
+		// The transaction can need its auth to simulate at all.
+		if simulationRejection(recordedSimulation.err) != nil {
+			preview.CallsCompared = false
+			return preview, nil
+		}
+		return nil, classifyWBError(recordedSimulation.err)
+	}
+	recorded, err := decodeRecordedAuth(recordedSimulation.result)
+	if err != nil {
+		return nil, err
+	}
+	// The rows are from the first simulation and the calls from the second, so
+	// the comparison only holds when both change the account the same way.
+	withoutAuthRows := mapTransactionPreview(recordedSimulation.result, accountAddress).StateChanges
+	if !reflect.DeepEqual(preview.StateChanges, withoutAuthRows) {
+		preview.CallsCompared = false
+		return preview, nil
+	}
+	calls, err := callsNotPreviewed(recorded, accountAddress, txAuth.SourceAccount, txAuth.Authorized)
+	if err != nil {
+		// The two simulations disagree on what the account must allow.
+		if errors.Is(err, ErrAuthEntryInsufficient) {
+			preview.CallsCompared = false
+			return preview, nil
+		}
+		return nil, err
+	}
+	preview.CallsNotPreviewed = calls
+	return preview, nil
+}
+
+// PreviewAuthEntry previews what the call an auth entry allows
+// would change on accountAddress. It simulates the entry's root call with no
+// auth attached and lists the calls the entry allows that the simulation did
+// not use. An entry that cannot be previewed is returned as a
+// *types.SimulationRejectedError.
+func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (_ *types.TransactionPreview, err error) {
+	// An unusable entry is rejected here, before the call is timed and counted.
+	authEntry, err := newAuthEntryTransaction(authEntryXDR, accountAddress, network)
+	if err != nil {
+		if rejected := authEntryRejection(err); rejected != nil {
+			return nil, rejected
+		}
+		return nil, err
+	}
+
+	start := time.Now()
+	defer func() { w.recordWBCall("PreviewAuthEntry", network, start, err) }()
+
+	client := w.configureNetworkClient(network)
+	if client == nil {
+		return nil, fmt.Errorf("wallet backend client not configured for network: %s", network)
+	}
+
+	result, err := client.SimulateStateChanges(ctx, authEntry.TransactionXDR)
+	if err != nil {
+		if rejected := simulationRejection(err); rejected != nil {
+			return nil, rejected
+		}
+		return nil, classifyWBError(err)
+	}
+
+	recorded, err := decodeRecordedAuth(result)
+	if err != nil {
+		return nil, err
+	}
+	calls, err := callsNotPreviewed(recorded, accountAddress, "", []authorizedTree{{Invocation: authEntry.Invocation}})
+	if err != nil {
+		if errors.Is(err, ErrAuthEntryInsufficient) {
+			return nil, &types.SimulationRejectedError{
+				Code:    types.SimulationCodeAuthEntryInsufficient,
+				Message: "the call needs an authorization from the account that the auth entry does not include",
+			}
+		}
+		return nil, err
+	}
+	preview := mapTransactionPreview(result, accountAddress)
+	preview.CallsNotPreviewed = calls
+	return preview, nil
+}
+
+// decodeRecordedAuth decodes the auth entries a simulation recorded.
+func decodeRecordedAuth(result *wbtypes.SimulatedStateChanges) ([]xdr.SorobanAuthorizationEntry, error) {
+	recorded := make([]xdr.SorobanAuthorizationEntry, len(result.AuthEntries))
+	for i, encoded := range result.AuthEntries {
+		if err := xdr.SafeUnmarshalBase64(encoded, &recorded[i]); err != nil {
+			return nil, &metrics.UpstreamError{Kind: "invalid_response", Err: fmt.Errorf("decoding simulated auth entry %d: %w", i, err)}
+		}
+	}
+	return recorded, nil
+}
+
+// authEntryRejection returns the "cannot preview" outcome for an unusable auth
+// entry, or nil for any other error. Messages are fixed text.
+func authEntryRejection(err error) *types.SimulationRejectedError {
+	code := types.SimulationCodeInvalidAuthEntryXDR
+	var message string
+	switch {
+	case errors.Is(err, ErrInvalidAuthEntryXDR):
+		message = "auth_entry_xdr is not a Soroban authorization entry preimage"
+	case errors.Is(err, ErrAuthEntryNetworkMismatch):
+		message = "auth_entry_xdr is for a different network"
+	case errors.Is(err, ErrAuthEntryAddressMismatch):
+		message = "auth_entry_xdr is for a different address than account_address"
+	case errors.Is(err, ErrAuthEntryTooLarge):
+		code = types.SimulationCodeUnsupportedTransaction
+		message = "auth_entry_xdr has too many calls to preview"
+	default:
+		return nil
+	}
+	return &types.SimulationRejectedError{Code: code, Message: message}
+}
+
+// simulationRejection returns the "cannot preview" outcome carried by a
+// wbclient error, or nil when the error is anything else.
+func simulationRejection(err error) *types.SimulationRejectedError {
+	var gqlErrs wbclient.GraphQLErrors
+	if !errors.As(err, &gqlErrs) {
+		return nil
+	}
+	for _, gqlErr := range gqlErrs {
+		code, _ := gqlErr.Extensions["code"].(string)
+		switch code {
+		case types.SimulationCodeInvalidTransactionXDR, types.SimulationCodeUnsupportedTransaction, types.SimulationCodeSimulationFailed:
+			return &types.SimulationRejectedError{Code: code, Message: gqlErr.Message}
+		}
+	}
+	return nil
 }
 
 // classifyWBError wraps a systemic wbclient error with an UpstreamError so
