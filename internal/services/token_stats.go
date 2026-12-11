@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +119,9 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 
 	stats.MarketCap = positiveFinite(meta.MarketCap)
 	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
+	if canonical == assetid.NativeCanonical && network == types.PUBLIC {
+		stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String())
+	}
 	// Equal figures would render as two identical rows, which reads as a bug.
 	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.MarketCap == *stats.FullyDilutedValuation {
 		stats.FullyDilutedValuation = nil
@@ -135,6 +139,31 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 		}
 	}
 	return stats, nil
+}
+
+// lockedLumensStroops is the mainnet balance of
+// GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZILUTO, whose only signer
+// has weight 0, so its lumens can never move. stellar.expert counts them in
+// XLM's FDV; SDF's supply figures and other trackers do not.
+const lockedLumensStroops = 554421152500503170
+
+// excludeLockedLumens rescales stellar.expert's XLM FDV (price × ledger
+// supply) to exclude the locked lumens. A result below market cap means
+// upstream already excludes them, so the figure is dropped rather than
+// reduced twice.
+func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
+	if fdv == nil {
+		return nil
+	}
+	supply, err := strconv.ParseFloat(rawSupply, 64)
+	if err != nil || math.IsNaN(supply) || math.IsInf(supply, 0) || supply <= lockedLumensStroops {
+		return nil
+	}
+	adjusted := *fdv * (supply - lockedLumensStroops) / supply
+	if marketCap != nil && adjusted < *marketCap {
+		return nil
+	}
+	return &adjusted
 }
 
 func positiveFinite(v *float64) *float64 {

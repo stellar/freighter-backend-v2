@@ -490,6 +490,7 @@ func TestTokenStats_XLMMarketFiguresAreGlobal(t *testing.T) {
 	expert := newFakeStellarExpert()
 	expert.Set("XLM", &types.StellarExpertAsset{
 		Price:                 0.16,
+		Supply:                json.Number("1054439020873472865"),
 		MarketCap:             float64Ptr(5189304046),
 		FullyDilutedValuation: float64Ptr(11503600000),
 		DailyVolume:           float64Ptr(45173.09),
@@ -505,7 +506,7 @@ func TestTokenStats_XLMMarketFiguresAreGlobal(t *testing.T) {
 	require.NotNil(t, got.MarketCap)
 	assert.Equal(t, 5189304046.0, *got.MarketCap)
 	require.NotNil(t, got.FullyDilutedValuation)
-	assert.Equal(t, 11503600000.0, *got.FullyDilutedValuation)
+	assert.InDelta(t, 5455038590.90, *got.FullyDilutedValuation, 0.01)
 	require.NotNil(t, got.DailyVolume)
 	assert.Equal(t, 45173.09, *got.DailyVolume)
 	require.NotNil(t, got.WeeklyVolume)
@@ -622,4 +623,86 @@ func TestTokenStats_FDVAloneStillScoped(t *testing.T) {
 	require.NotNil(t, got.FullyDilutedValuation)
 	assert.Equal(t, 50.0, *got.FullyDilutedValuation)
 	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+// stellar.expert's mainnet XLM response on 2026-12-10.
+func mainnetXLM(mutate func(*types.StellarExpertAsset)) *types.StellarExpertAsset {
+	a := &types.StellarExpertAsset{
+		Price:                 0.117114,
+		Supply:                json.Number("1054439020873472865"),
+		MarketCap:             float64Ptr(4167376285),
+		FullyDilutedValuation: float64Ptr(12348957149),
+	}
+	if mutate != nil {
+		mutate(a)
+	}
+	return a
+}
+
+func xlmStats(t *testing.T, network string, asset *types.StellarExpertAsset) *types.TokenStats {
+	t.Helper()
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", asset)
+	got, err := newStatsService(expert, nil, PriceHistoryServiceConfig{}).GetTokenStats(context.Background(), "XLM", network)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_MainnetXLMFDVExcludesLockedLumens(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(nil))
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	// price × SDF's total supply of 50,001,786,837.2969695 XLM = 5,855,909,263.66
+	assert.InDelta(t, 5855909263.64, *got.FullyDilutedValuation, 0.01)
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 4167376285.0, *got.MarketCap)
+}
+
+func TestTokenStats_TestnetXLMFDVUnchanged(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.TESTNET, &types.StellarExpertAsset{
+		Price:                 0.117443,
+		Supply:                json.Number("1000000000000000000"),
+		MarketCap:             float64Ptr(5408042464),
+		FullyDilutedValuation: float64Ptr(11744300000),
+	})
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 11744300000.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_MainnetXLMFDVAlreadyExcludingLockedIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) {
+		a.FullyDilutedValuation = float64Ptr(5855909263)
+	}))
+
+	assert.Nil(t, got.FullyDilutedValuation)
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_MainnetXLMFDVWithoutUsableSupplyIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	for name, supply := range map[string]string{
+		"absent":       "",
+		"not a number": "abc",
+		"at locked":    "554421152500503170",
+		"below locked": "1000",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) {
+				a.Supply = json.Number(supply)
+			}))
+			assert.Nil(t, got.FullyDilutedValuation)
+			require.NotNil(t, got.MarketCap)
+		})
+	}
 }
