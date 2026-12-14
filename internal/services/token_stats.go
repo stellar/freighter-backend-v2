@@ -33,8 +33,8 @@ const maxSupplyDecimals = 30
 
 // GetTokenStats returns the sourceable stats rows for one canonical token
 // id, read off the same cached asset payload the history service fetches.
-// Absent/unsourceable fields are omitted entirely (D4): no nulls, and no
-// zeros except a real zero volume.
+// Absent/unsourceable fields are omitted entirely (D4): no nulls, and market
+// cap, FDV and ATH/ATL are never zero.
 // An unknown asset yields an empty stats block, not an error.
 func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, network string) (_ *types.TokenStats, err error) {
 	start := time.Now()
