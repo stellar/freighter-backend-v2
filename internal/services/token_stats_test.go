@@ -706,3 +706,49 @@ func TestTokenStats_MainnetXLMFDVWithoutUsableSupplyIsOmitted(t *testing.T) {
 		})
 	}
 }
+
+// stellar.expert serves XLM's own payload for XLM's contract id.
+func TestTokenStats_XLMContractIDIsNative(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		network, contract string
+		wantFDV           float64
+	}{
+		{types.PUBLIC, "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA", 5855909263.64},
+		{types.TESTNET, "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", 12348957149},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			t.Parallel()
+			expert := newFakeStellarExpert()
+			expert.Set(tc.contract, mainnetXLM(nil))
+			got, err := newStatsService(expert, nil, PriceHistoryServiceConfig{}).GetTokenStats(context.Background(), tc.contract, tc.network)
+			require.NoError(t, err)
+
+			assert.Equal(t, "global", got.MarketCapScope)
+			require.NotNil(t, got.FullyDilutedValuation)
+			assert.InDelta(t, tc.wantFDV, *got.FullyDilutedValuation, 0.01)
+		})
+	}
+}
+
+func TestTokenStats_MainnetXLMFDVWithoutMarketCapIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) { a.MarketCap = nil }))
+
+	assert.Nil(t, got.FullyDilutedValuation)
+}
+
+func TestTokenStats_FDVBelowMarketCapIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(1000)
+		a.FullyDilutedValuation = float64Ptr(990)
+	})
+
+	assert.Nil(t, got.FullyDilutedValuation)
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 1000.0, *got.MarketCap)
+}

@@ -292,7 +292,8 @@ type PriceHistoryService interface {
 
 // TokenStats is the /token-stats payload minus the echoed token key. It
 // contains ONLY sourceable fields: anything absent from the upstream payload
-// is omitted entirely, never emitted as null or zero.
+// is omitted entirely, never emitted as null. Zero appears only for the two
+// volume fields, where it is a real answer.
 type TokenStats struct {
 	// SupplyOnStellar is the raw upstream supply scaled by decimals
 	// (default 7 when absent) — the Stellar-scoped issued amount, which is

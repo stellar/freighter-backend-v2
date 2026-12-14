@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/strkey"
+	"github.com/stellar/go-stellar-sdk/xdr"
+
 	"github.com/stellar/freighter-backend-v2/internal/logger"
 	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
@@ -29,7 +33,8 @@ const maxSupplyDecimals = 30
 
 // GetTokenStats returns the sourceable stats rows for one canonical token
 // id, read off the same cached asset payload the history service fetches.
-// Absent/unsourceable fields are omitted entirely (D4) — no nulls, no zeros.
+// Absent/unsourceable fields are omitted entirely (D4): no nulls, and no
+// zeros except a real zero volume.
 // An unknown asset yields an empty stats block, not an error.
 func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, network string) (_ *types.TokenStats, err error) {
 	start := time.Now()
@@ -119,11 +124,13 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 
 	stats.MarketCap = positiveFinite(meta.MarketCap)
 	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
-	if canonical == assetid.NativeCanonical && network == types.PUBLIC {
+	isNative := canonical == assetid.NativeCanonical || canonical == nativeContractIDs[network]
+	if isNative && network == types.PUBLIC {
 		stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String())
 	}
-	// Equal figures would render as two identical rows, which reads as a bug.
-	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.MarketCap == *stats.FullyDilutedValuation {
+	// FDV can never be below market cap, and an equal one would render as a
+	// duplicate row.
+	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.FullyDilutedValuation <= *stats.MarketCap {
 		stats.FullyDilutedValuation = nil
 	}
 	// Zero volume is a real answer for an illiquid token; zero elsewhere is not.
@@ -134,7 +141,7 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 
 	if stats.MarketCap != nil || stats.FullyDilutedValuation != nil {
 		stats.MarketCapScope = types.MarketCapScopeStellar
-		if canonical == assetid.NativeCanonical {
+		if isNative {
 			stats.MarketCapScope = types.MarketCapScopeGlobal
 		}
 	}
@@ -148,11 +155,11 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 const lockedLumensStroops = 554421152500503170
 
 // excludeLockedLumens rescales stellar.expert's XLM FDV (price × ledger
-// supply) to exclude the locked lumens. A result below market cap means
-// upstream already excludes them, so the figure is dropped rather than
-// reduced twice.
+// supply) to exclude the locked lumens. Without a market cap, the caller's
+// FDV-below-market-cap check cannot catch an upstream that already excludes
+// them, so the figure is dropped rather than risk reducing it twice.
 func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
-	if fdv == nil {
+	if fdv == nil || marketCap == nil {
 		return nil
 	}
 	supply, err := strconv.ParseFloat(rawSupply, 64)
@@ -160,10 +167,22 @@ func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
 		return nil
 	}
 	adjusted := *fdv * (supply - lockedLumensStroops) / supply
-	if marketCap != nil && adjusted < *marketCap {
-		return nil
-	}
 	return &adjusted
+}
+
+// nativeContractIDs holds XLM's SAC contract id per network; stellar.expert
+// resolves it to XLM's own payload.
+var nativeContractIDs = map[string]string{
+	types.PUBLIC:  mustNativeContractID(network.PublicNetworkPassphrase),
+	types.TESTNET: mustNativeContractID(network.TestNetworkPassphrase),
+}
+
+func mustNativeContractID(passphrase string) string {
+	id, err := xdr.MustNewNativeAsset().ContractID(passphrase)
+	if err != nil {
+		panic(err)
+	}
+	return strkey.MustEncode(strkey.VersionByteContract, id[:])
 }
 
 func positiveFinite(v *float64) *float64 {
