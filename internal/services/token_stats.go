@@ -128,9 +128,8 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 	if isNative && network == types.PUBLIC {
 		stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String())
 	}
-	// FDV can never be below market cap, and an equal one would render as a
-	// duplicate row.
-	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.FullyDilutedValuation <= *stats.MarketCap {
+	// Equal figures would render as two identical rows, which reads as a bug.
+	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.FullyDilutedValuation == *stats.MarketCap {
 		stats.FullyDilutedValuation = nil
 	}
 	// Zero volume is a real answer for an illiquid token; zero elsewhere is not.
@@ -155,9 +154,9 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 const lockedLumensStroops = 554421152500503170
 
 // excludeLockedLumens rescales stellar.expert's XLM FDV (price × ledger
-// supply) to exclude the locked lumens. Without a market cap, the caller's
-// FDV-below-market-cap check cannot catch an upstream that already excludes
-// them, so the figure is dropped rather than risk reducing it twice.
+// supply) to exclude the locked lumens. A result below market cap means
+// upstream already excludes them; with no market cap that cannot be checked.
+// Either way the figure is dropped rather than risk reducing it twice.
 func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
 	if fdv == nil || marketCap == nil {
 		return nil
@@ -167,6 +166,9 @@ func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
 		return nil
 	}
 	adjusted := *fdv * (supply - lockedLumensStroops) / supply
+	if adjusted < *marketCap {
+		return nil
+	}
 	return &adjusted
 }
 

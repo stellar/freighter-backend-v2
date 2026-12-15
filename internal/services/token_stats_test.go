@@ -739,16 +739,3 @@ func TestTokenStats_MainnetXLMFDVWithoutMarketCapIsOmitted(t *testing.T) {
 
 	assert.Nil(t, got.FullyDilutedValuation)
 }
-
-func TestTokenStats_FDVBelowMarketCapIsOmitted(t *testing.T) {
-	t.Parallel()
-
-	got := usdcStats(t, func(a *types.StellarExpertAsset) {
-		a.MarketCap = float64Ptr(1000)
-		a.FullyDilutedValuation = float64Ptr(990)
-	})
-
-	assert.Nil(t, got.FullyDilutedValuation)
-	require.NotNil(t, got.MarketCap)
-	assert.Equal(t, 1000.0, *got.MarketCap)
-}
