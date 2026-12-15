@@ -1164,6 +1164,27 @@ func TestPreviewTransaction_CallsNotPreviewed(t *testing.T) {
 		})
 	}
 
+	t.Run("asks for the tokens the auth names with the transaction as given", func(t *testing.T) {
+		t.Parallel()
+		tokenSwap := authEntryInvocation(t, "swap", tokenTransferInvocation(t, authEntryContract))
+		tokenXDR := authTransactionXDR(t, authEntrySigner, "", sourceAccountAuthEntry(tokenSwap))
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			if vars["transactionXdr"] != tokenXDR {
+				assert.NotContains(t, vars, "tokenIds")
+				return 200, simulationBody(sourceAccountAuthEntry(authEntryInvocation(t, "swap")))
+			}
+			assert.Equal(t, []interface{}{authEntryContract}, vars["tokenIds"])
+			return 200, strings.Replace(simulationBody(), `"tokens": []`, `"tokens": [{"tokenId": "`+authEntryContract+`", "code": "EURC", "decimals": 7}]`, 1)
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewTransaction(context.Background(), tokenXDR, authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		require.Len(t, got.CallsNotPreviewed, 1)
+		require.Len(t, got.Tokens, 1)
+		assert.Equal(t, authEntryContract, got.Tokens[0].TokenID)
+	})
+
 	t.Run("auth rooted at a nested call is compared with the tree recorded for that call", func(t *testing.T) {
 		t.Parallel()
 		// The top-level call is swap. The account's auth starts at transfer.
@@ -1362,6 +1383,25 @@ func TestPreviewAuthEntry(t *testing.T) {
 			assert.Equal(t, tc.want, got.CallsNotPreviewed)
 		})
 	}
+
+	t.Run("asks for the tokens the entry names and returns the ones the calls not previewed reference", func(t *testing.T) {
+		t.Parallel()
+		tokenEntry := authEntryInvocation(t, "swap", tokenTransferInvocation(t, authEntryContract))
+		server := newTxFakeServer(t, func(_ string, vars map[string]interface{}) (int, string) {
+			assert.Equal(t, []interface{}{authEntryContract}, vars["tokenIds"])
+			body := simulationBody(recordedAuthEntry(t, authEntrySigner, authEntryInvocation(t, "swap")))
+			return 200, strings.Replace(body, `"tokens": []`, `"tokens": [{"tokenId": "`+authEntryContract+`", "code": "EURC", "decimals": 7}]`, 1)
+		})
+		defer server.Close()
+
+		got, err := newTestWalletBackendService(t, server.URL).PreviewAuthEntry(context.Background(), authEntryPreimage(t, network.PublicNetworkPassphrase, tokenEntry), authEntrySigner, types.PUBLIC)
+		require.NoError(t, err)
+		require.Len(t, got.CallsNotPreviewed, 1)
+		require.NotNil(t, got.CallsNotPreviewed[0].Effect)
+		require.Len(t, got.Tokens, 1)
+		assert.Equal(t, authEntryContract, got.Tokens[0].TokenID)
+		assert.Equal(t, uint32(7), got.Tokens[0].Decimals)
+	})
 
 	t.Run("a call that needs more than the entry allows is a rejection with no rows", func(t *testing.T) {
 		t.Parallel()

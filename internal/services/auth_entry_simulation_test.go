@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/strkey"
 	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -496,4 +497,48 @@ func TestNewCallNotPreviewed(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, types.CallNotPreviewed{Path: []int{}, Effect: &types.CallEffect{Type: types.CallEffectCreateContract}}, got)
 	})
+}
+
+// tokenTransferInvocation is a standard token transfer on contractID.
+func tokenTransferInvocation(t *testing.T, contractID string, subInvocations ...xdr.SorobanAuthorizedInvocation) xdr.SorobanAuthorizedInvocation {
+	t.Helper()
+	contract, err := utils.ScAddressFromContractString(contractID)
+	require.NoError(t, err)
+	return xdr.SorobanAuthorizedInvocation{
+		Function: xdr.SorobanAuthorizedFunction{
+			Type: xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeContractFn,
+			ContractFn: &xdr.InvokeContractArgs{
+				ContractAddress: *contract,
+				FunctionName:    "transfer",
+				Args:            []xdr.ScVal{scAddressVal(t, authEntrySigner), scAddressVal(t, authEntryOther), scI128Val(0, 5000000000)},
+			},
+		},
+		SubInvocations: subInvocations,
+	}
+}
+
+func TestTokenContractIDs(t *testing.T) {
+	t.Parallel()
+	contractID := func(fill byte) string {
+		raw := make([]byte, 32)
+		raw[0] = fill
+		encoded, err := strkey.Encode(strkey.VersionByteContract, raw)
+		require.NoError(t, err)
+		return encoded
+	}
+	tokenA, tokenB := contractID(1), contractID(2)
+	creation := xdr.SorobanAuthorizedInvocation{Function: xdr.SorobanAuthorizedFunction{
+		Type:                 xdr.SorobanAuthorizedFunctionTypeSorobanAuthorizedFunctionTypeCreateContractHostFn,
+		CreateContractHostFn: &xdr.CreateContractArgs{},
+	}}
+
+	got := tokenContractIDs([]authorizedTree{
+		// "swap" and the nested "transfer" here do not have the standard arguments.
+		{Invocation: authEntryInvocation(t, "swap", tokenTransferInvocation(t, tokenA, tokenTransferInvocation(t, tokenB)), authEntryInvocation(t, "transfer"))},
+		{Invocation: tokenTransferInvocation(t, tokenA)},
+		{Invocation: creation},
+	})
+	assert.Equal(t, []string{tokenA, tokenB}, got)
+
+	assert.Equal(t, []string{}, tokenContractIDs(nil))
 }

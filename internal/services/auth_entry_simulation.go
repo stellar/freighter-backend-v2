@@ -243,6 +243,28 @@ func appendCallsNotPreviewed(calls []types.CallNotPreviewed, entryIndex *int, en
 	return calls, nil
 }
 
+// tokenContractIDs returns the contracts the trees call with a standard token
+// function, without repeats.
+func tokenContractIDs(trees []authorizedTree) []string {
+	ids := []string{}
+	var walk func(invocation xdr.SorobanAuthorizedInvocation)
+	walk = func(invocation xdr.SorobanAuthorizedInvocation) {
+		if args, ok := invocation.Function.GetContractFn(); ok && args.ContractAddress.Type == xdr.ScAddressTypeScAddressTypeContract {
+			contractID, err := args.ContractAddress.String()
+			if err == nil && tokenCallEffect(contractID, string(args.FunctionName), args.Args) != nil && !slices.Contains(ids, contractID) {
+				ids = append(ids, contractID)
+			}
+		}
+		for _, sub := range invocation.SubInvocations {
+			walk(sub)
+		}
+	}
+	for i := range trees {
+		walk(trees[i].Invocation)
+	}
+	return ids
+}
+
 // credentialsAddress returns the address an entry is for. Source account
 // credentials are for sourceAccount, or for no address when it is "".
 func credentialsAddress(credentials xdr.SorobanCredentials, sourceAccount string) (string, bool) {

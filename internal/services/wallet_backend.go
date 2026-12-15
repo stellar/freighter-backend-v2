@@ -380,7 +380,12 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 		}()
 	}
 
-	result, err := client.SimulateStateChanges(ctx, transactionXDR)
+	// The tokens the account's auth names are looked up in the same request.
+	var authTokenIDs []string
+	if txAuth != nil {
+		authTokenIDs = tokenContractIDs(txAuth.Authorized)
+	}
+	result, err := client.SimulateStateChanges(ctx, transactionXDR, authTokenIDs...)
 	if err != nil {
 		if rejected := simulationRejection(err); rejected != nil {
 			return nil, rejected
@@ -425,7 +430,7 @@ func (w *walletBackendService) PreviewTransaction(ctx context.Context, transacti
 		}
 		return nil, err
 	}
-	preview.CallsNotPreviewed = calls
+	setCallsNotPreviewed(preview, calls, result)
 	return preview, nil
 }
 
@@ -452,7 +457,9 @@ func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXD
 		return nil, fmt.Errorf("wallet backend client not configured for network: %s", network)
 	}
 
-	result, err := client.SimulateStateChanges(ctx, authEntry.TransactionXDR)
+	authorized := []authorizedTree{{Invocation: authEntry.Invocation}}
+	// The tokens the entry names are looked up in the same request.
+	result, err := client.SimulateStateChanges(ctx, authEntry.TransactionXDR, tokenContractIDs(authorized)...)
 	if err != nil {
 		if rejected := simulationRejection(err); rejected != nil {
 			return nil, rejected
@@ -464,7 +471,7 @@ func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXD
 	if err != nil {
 		return nil, err
 	}
-	calls, err := callsNotPreviewed(recorded, accountAddress, "", []authorizedTree{{Invocation: authEntry.Invocation}})
+	calls, err := callsNotPreviewed(recorded, accountAddress, "", authorized)
 	if err != nil {
 		if errors.Is(err, ErrAuthEntryInsufficient) {
 			return nil, &types.SimulationRejectedError{
@@ -475,7 +482,7 @@ func (w *walletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXD
 		return nil, err
 	}
 	preview := mapTransactionPreview(result, accountAddress)
-	preview.CallsNotPreviewed = calls
+	setCallsNotPreviewed(preview, calls, result)
 	return preview, nil
 }
 

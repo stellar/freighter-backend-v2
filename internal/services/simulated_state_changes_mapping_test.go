@@ -276,3 +276,30 @@ func TestMapTransactionPreview_Envelope(t *testing.T) {
 type futureSimulatedChange struct {
 	wbtypes.BaseSimulatedStateChangeFields
 }
+
+func TestSetCallsNotPreviewed(t *testing.T) {
+	t.Parallel()
+	usdc, eurc := "USDC", "EURC"
+	result := &wbtypes.SimulatedStateChanges{Tokens: []wbtypes.SimulatedTokenMetadata{
+		{TokenID: "CUSDC", Code: &usdc, Decimals: 7},
+		{TokenID: "CEURC", Code: &eurc, Decimals: 6},
+		{TokenID: "CUNUSED", Decimals: 2},
+	}}
+	preview := &types.TransactionPreview{Tokens: []types.SimulatedToken{{TokenID: "CUSDC", Code: &usdc, Decimals: 7}}}
+	calls := []types.CallNotPreviewed{
+		{ContractID: "CUSDC", Function: "transfer", Effect: &types.CallEffect{Type: types.CallEffectTransfer, TokenID: "CUSDC"}},
+		{ContractID: "CEURC", Function: "approve", Effect: &types.CallEffect{Type: types.CallEffectApprove, TokenID: "CEURC"}},
+		{ContractID: "CEURC", Function: "burn", Effect: &types.CallEffect{Type: types.CallEffectBurn, TokenID: "CEURC"}},
+		{ContractID: "CNOTINDEXED", Function: "transfer", Effect: &types.CallEffect{Type: types.CallEffectTransfer, TokenID: "CNOTINDEXED"}},
+		{ContractID: "CUNUSED", Function: "claim"},
+		{Effect: &types.CallEffect{Type: types.CallEffectCreateContract}},
+	}
+
+	setCallsNotPreviewed(preview, calls, result)
+
+	assert.Equal(t, calls, preview.CallsNotPreviewed)
+	assert.Equal(t, []types.SimulatedToken{
+		{TokenID: "CUSDC", Code: &usdc, Decimals: 7},
+		{TokenID: "CEURC", Code: &eurc, Decimals: 6},
+	}, preview.Tokens, "each referenced token is listed once, and no other token")
+}

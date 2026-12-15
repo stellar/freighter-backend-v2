@@ -75,7 +75,8 @@ type CallEffect struct {
 	ExpirationLedger *uint32 `json:"expiration_ledger,omitempty"`
 }
 
-// SimulatedToken is display metadata for a token the state changes reference.
+// SimulatedToken is display metadata for a token the state changes or the
+// calls not previewed reference.
 // A token wallet-backend has never indexed has no entry.
 type SimulatedToken struct {
 	TokenID  string  `json:"token_id"`

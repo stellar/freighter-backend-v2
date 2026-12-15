@@ -39,22 +39,49 @@ func mapTransactionPreview(r *wbtypes.SimulatedStateChanges, accountAddress stri
 		}
 		stateChanges = append(stateChanges, mapped)
 	}
-	tokens := make([]types.SimulatedToken, 0, len(usedTokens))
+	return &types.TransactionPreview{
+		LatestLedger:      r.LatestLedger,
+		StateChanges:      stateChanges,
+		Tokens:            mapSimulatedTokens(r, usedTokens),
+		CallsCompared:     true,
+		CallsNotPreviewed: []types.CallNotPreviewed{},
+	}
+}
+
+// mapSimulatedTokens copies the tokens of an SDK simulation result that are in
+// used. The result is never nil.
+func mapSimulatedTokens(r *wbtypes.SimulatedStateChanges, used map[string]struct{}) []types.SimulatedToken {
+	tokens := make([]types.SimulatedToken, 0, len(used))
 	for _, t := range r.Tokens {
-		if _, used := usedTokens[t.TokenID]; !used {
+		if _, ok := used[t.TokenID]; !ok {
 			continue
 		}
 		tokens = append(tokens, types.SimulatedToken{
 			TokenID: t.TokenID, Code: t.Code, Issuer: t.Issuer, Name: t.Name, Symbol: t.Symbol, Decimals: t.Decimals,
 		})
 	}
-	return &types.TransactionPreview{
-		LatestLedger:      r.LatestLedger,
-		StateChanges:      stateChanges,
-		Tokens:            tokens,
-		CallsCompared:     true,
-		CallsNotPreviewed: []types.CallNotPreviewed{},
+	return tokens
+}
+
+// setCallsNotPreviewed sets the calls on preview and adds the tokens they
+// reference, from the simulation result r, to the preview's tokens.
+func setCallsNotPreviewed(preview *types.TransactionPreview, calls []types.CallNotPreviewed, r *wbtypes.SimulatedStateChanges) {
+	preview.CallsNotPreviewed = calls
+
+	listed := make(map[string]struct{}, len(preview.Tokens))
+	for _, t := range preview.Tokens {
+		listed[t.TokenID] = struct{}{}
 	}
+	missing := make(map[string]struct{})
+	for _, call := range calls {
+		if call.Effect == nil || call.Effect.TokenID == "" {
+			continue
+		}
+		if _, ok := listed[call.Effect.TokenID]; !ok {
+			missing[call.Effect.TokenID] = struct{}{}
+		}
+	}
+	preview.Tokens = append(preview.Tokens, mapSimulatedTokens(r, missing)...)
 }
 
 // simulatedTokenID returns the token a mapped state change references, or ""
