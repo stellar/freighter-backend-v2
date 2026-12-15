@@ -126,7 +126,10 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
 	isNative := canonical == assetid.NativeCanonical || canonical == nativeContractIDs[network]
 	if isNative && network == types.PUBLIC && stats.FullyDilutedValuation != nil {
-		if locked, ok := s.lockedLumens(ctx); ok {
+		if stats.MarketCap == nil {
+			// The adjustment's double-reduction check needs a market cap.
+			stats.FullyDilutedValuation = nil
+		} else if locked, ok := s.lockedLumens(ctx); ok {
 			stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String(), locked)
 		} else {
 			stats.FullyDilutedValuation = nil
@@ -159,37 +162,49 @@ const lockedLumensAccount = "GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZ
 // lockedLumens returns the account's current mainnet balance in stroops,
 // cached for TokenStatsCacheTTL. Anyone can still send XLM to it. A failed
 // read is not cached and reports !ok, which omits the FDV.
+// The read is optional to the response, so it gets a budget well inside the
+// request's, and a failure backs off rather than retrying on every request.
+const (
+	lockedLumensFetchTimeout = 2 * time.Second
+	lockedLumensRetryAfter   = time.Minute
+)
+
+// lockedLumens returns the account's mainnet balance in stroops, cached for
+// TokenStatsCacheTTL. Anyone can still send XLM to it. When a refresh fails,
+// the last good balance is served; with none, !ok omits the FDV.
 func (s *priceHistoryService) lockedLumens(ctx context.Context) (int64, bool) {
 	if s.rpc == nil {
 		return 0, false
 	}
 	s.lockedMu.Lock()
-	if !s.lockedFetchedAt.IsZero() && time.Since(s.lockedFetchedAt) < s.cfg.TokenStatsCacheTTL {
-		v := s.lockedStroops
-		s.lockedMu.Unlock()
-		return v, true
-	}
+	last, hasLast := s.lockedStroops, !s.lockedFetchedAt.IsZero()
+	fresh := hasLast && time.Since(s.lockedFetchedAt) < s.cfg.TokenStatsCacheTTL
+	backingOff := !s.lockedFailedAt.IsZero() && time.Since(s.lockedFailedAt) < s.lockedRetryAfter
 	s.lockedMu.Unlock()
+	if fresh || backingOff {
+		return last, hasLast
+	}
 
 	ch := s.fetchGroup.DoChan("locked-lumens", func() (any, error) {
-		fctx, cancel := context.WithTimeout(context.Background(), s.cfg.FetchTimeout)
+		fctx, cancel := context.WithTimeout(context.Background(), lockedLumensFetchTimeout)
 		defer cancel()
 		balance, err := fetchAccountBalance(fctx, s.rpc, lockedLumensAccount)
+		s.lockedMu.Lock()
+		defer s.lockedMu.Unlock()
 		if err != nil {
+			s.lockedFailedAt = time.Now()
 			return nil, err
 		}
-		s.lockedMu.Lock()
-		s.lockedStroops, s.lockedFetchedAt = balance, time.Now()
-		s.lockedMu.Unlock()
+		s.lockedStroops, s.lockedFetchedAt, s.lockedFailedAt = balance, time.Now(), time.Time{}
 		return balance, nil
 	})
 	select {
 	case <-ctx.Done():
-		return 0, false
+		return last, hasLast
 	case res := <-ch:
 		if res.Err != nil {
-			logger.Warn("token-stats: locked lumens balance unavailable; omitting XLM FDV", "error", res.Err)
-			return 0, false
+			logger.Warn("token-stats: locked lumens balance unavailable", "error", res.Err, "servingLastGood", hasLast)
+			return last, hasLast
 		}
 		return res.Val.(int64), true
 	}

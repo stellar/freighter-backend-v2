@@ -28,11 +28,10 @@ import (
 )
 
 func newStatsService(expert types.StellarExpertService, cache JSONCache, cfg PriceHistoryServiceConfig) *priceHistoryService {
-	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsDec10, nil), cfg, nil, nil)
+	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsFixture, nil), cfg, nil, nil)
 }
 
-// lockedStroopsDec10 is GALAXYVOID's balance on 2026-12-10.
-const lockedStroopsDec10 = 554421152500503170
+const lockedStroopsFixture = 554421152500503170
 
 // lockedLumensRPC serves GALAXYVOID's account entry with the given balance,
 // counting calls when calls is non-nil.
@@ -822,33 +821,88 @@ func TestTokenStats_MainnetXLMFDVOmittedWithoutTheLockedBalance(t *testing.T) {
 	}
 }
 
-func TestTokenStats_LockedBalanceIsCachedButFailuresAreNot(t *testing.T) {
-	t.Parallel()
-
-	var calls atomic.Int32
-	healthy := lockedLumensRPC(lockedStroopsDec10, &calls)
-	fail := true
-	rpc := &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
-		if fail {
-			calls.Add(1)
+// switchableRPC fails while *fail is set, and otherwise serves the fixture
+// balance. Every call is counted.
+func switchableRPC(fail *atomic.Bool, calls *atomic.Int32) *utils.MockRPCService {
+	healthy := lockedLumensRPC(lockedStroopsFixture, nil)
+	return &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
+		calls.Add(1)
+		if fail.Load() {
 			return nil, errors.New("boom")
 		}
 		return healthy.GetLedgerEntriesXDRFunc(keys, network)
 	}}
+}
+
+func xlmStatsService(rpc types.RPCService, cfg PriceHistoryServiceConfig) *priceHistoryService {
 	expert := newFakeStellarExpert()
 	expert.Set("XLM", mainnetXLM(nil))
-	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, PriceHistoryServiceConfig{}, nil, nil)
-	get := func() *types.TokenStats {
-		got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
-		require.NoError(t, err)
-		return got
-	}
+	return NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, cfg, nil, nil)
+}
 
-	assert.Nil(t, get().FullyDilutedValuation)
-	fail = false
-	require.NotNil(t, get().FullyDilutedValuation, "a failed read must not be cached")
-	require.NotNil(t, get().FullyDilutedValuation)
-	assert.Equal(t, int32(2), calls.Load(), "a successful read is served from cache")
+func mainnetFDV(t *testing.T, svc *priceHistoryService) *float64 {
+	t.Helper()
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+	return got.FullyDilutedValuation
+}
+
+func TestTokenStats_LockedBalanceIsCached(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{})
+
+	require.NotNil(t, mainnetFDV(t, svc))
+	require.NotNil(t, mainnetFDV(t, svc))
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+func TestTokenStats_LockedBalanceFailureBacksOff(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	fail.Store(true)
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{})
+
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Equal(t, int32(1), calls.Load(), "a failure is not retried inside the back-off window")
+
+	svc.lockedRetryAfter = 0
+	fail.Store(false)
+	assert.NotNil(t, mainnetFDV(t, svc), "the read is retried once the back-off passes")
+}
+
+func TestTokenStats_LockedBalanceFallsBackToTheLastGoodRead(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{TokenStatsCacheTTL: time.Nanosecond})
+
+	first := mainnetFDV(t, svc)
+	require.NotNil(t, first)
+	fail.Store(true)
+	second := mainnetFDV(t, svc)
+	require.NotNil(t, second, "an expired balance is still served when the refresh fails")
+	assert.Equal(t, *first, *second)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestTokenStats_MainnetXLMWithoutMarketCapSkipsTheLockedRead(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(func(a *types.StellarExpertAsset) { a.MarketCap = nil }))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, switchableRPC(&fail, &calls), PriceHistoryServiceConfig{}, nil, nil)
+
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Zero(t, calls.Load())
 }
 
 func TestTokenStats_TestnetXLMDoesNotReadTheLockedBalance(t *testing.T) {
@@ -857,7 +911,7 @@ func TestTokenStats_TestnetXLMDoesNotReadTheLockedBalance(t *testing.T) {
 	var calls atomic.Int32
 	expert := newFakeStellarExpert()
 	expert.Set("XLM", mainnetXLM(nil))
-	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsDec10, &calls), PriceHistoryServiceConfig{}, nil, nil)
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsFixture, &calls), PriceHistoryServiceConfig{}, nil, nil)
 	_, err := svc.GetTokenStats(context.Background(), "XLM", types.TESTNET)
 	require.NoError(t, err)
 	assert.Zero(t, calls.Load())

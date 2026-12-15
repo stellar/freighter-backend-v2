@@ -184,12 +184,15 @@ type priceHistoryService struct {
 	svcMetrics    *metrics.Service
 	pricesMetrics *metrics.Prices
 	// fetchGroup coalesces concurrent upstream fetches per cache key
-	// (series and asset-payload keys share the group; keys never collide).
+	// (series and asset-payload keys, and "locked-lumens" for the RPC balance
+	// read, share the group; keys never collide).
 	fetchGroup singleflight.Group
 
-	lockedMu        sync.Mutex
-	lockedStroops   int64
-	lockedFetchedAt time.Time
+	lockedMu         sync.Mutex
+	lockedStroops    int64
+	lockedFetchedAt  time.Time
+	lockedFailedAt   time.Time
+	lockedRetryAfter time.Duration
 }
 
 // NewPriceHistoryService wires the history/stats orchestrator. redis may be
@@ -210,13 +213,14 @@ func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSON
 		cfg.TokenStatsCacheTTL = defaultTokenStatsCacheTTL
 	}
 	return &priceHistoryService{
-		stellarExpert: stellarExpert,
-		redis:         redis,
-		prices:        prices,
-		rpc:           rpc,
-		cfg:           cfg,
-		svcMetrics:    metricsService,
-		pricesMetrics: pricesMetrics,
+		stellarExpert:    stellarExpert,
+		redis:            redis,
+		prices:           prices,
+		rpc:              rpc,
+		cfg:              cfg,
+		lockedRetryAfter: lockedLumensRetryAfter,
+		svcMetrics:       metricsService,
+		pricesMetrics:    pricesMetrics,
 	}
 }
 
