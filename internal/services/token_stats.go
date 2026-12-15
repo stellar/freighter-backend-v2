@@ -125,8 +125,12 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 	stats.MarketCap = positiveFinite(meta.MarketCap)
 	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
 	isNative := canonical == assetid.NativeCanonical || canonical == nativeContractIDs[network]
-	if isNative && network == types.PUBLIC {
-		stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String())
+	if isNative && network == types.PUBLIC && stats.FullyDilutedValuation != nil {
+		if locked, ok := s.lockedLumens(ctx); ok {
+			stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String(), locked)
+		} else {
+			stats.FullyDilutedValuation = nil
+		}
 	}
 	// Equal figures would render as two identical rows, which reads as a bug.
 	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.FullyDilutedValuation == *stats.MarketCap {
@@ -147,25 +151,91 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 	return stats, nil
 }
 
-// lockedLumensStroops is the mainnet balance of
-// GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZILUTO, whose only signer
-// has weight 0, so its lumens can never move. stellar.expert counts them in
-// XLM's FDV; SDF's supply figures and other trackers do not.
-const lockedLumensStroops = 554421152500503170
+// lockedLumensAccount received SDF's 2019 burn. Its only signer has weight 0,
+// so its lumens can never move. stellar.expert counts them in XLM's FDV; SDF's
+// supply figures and other trackers do not.
+const lockedLumensAccount = "GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZILUTO"
+
+// lockedLumens returns the account's current mainnet balance in stroops,
+// cached for TokenStatsCacheTTL. Anyone can still send XLM to it. A failed
+// read is not cached and reports !ok, which omits the FDV.
+func (s *priceHistoryService) lockedLumens(ctx context.Context) (int64, bool) {
+	if s.rpc == nil {
+		return 0, false
+	}
+	s.lockedMu.Lock()
+	if !s.lockedFetchedAt.IsZero() && time.Since(s.lockedFetchedAt) < s.cfg.TokenStatsCacheTTL {
+		v := s.lockedStroops
+		s.lockedMu.Unlock()
+		return v, true
+	}
+	s.lockedMu.Unlock()
+
+	ch := s.fetchGroup.DoChan("locked-lumens", func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.Background(), s.cfg.FetchTimeout)
+		defer cancel()
+		balance, err := fetchAccountBalance(fctx, s.rpc, lockedLumensAccount)
+		if err != nil {
+			return nil, err
+		}
+		s.lockedMu.Lock()
+		s.lockedStroops, s.lockedFetchedAt = balance, time.Now()
+		s.lockedMu.Unlock()
+		return balance, nil
+	})
+	select {
+	case <-ctx.Done():
+		return 0, false
+	case res := <-ch:
+		if res.Err != nil {
+			logger.Warn("token-stats: locked lumens balance unavailable; omitting XLM FDV", "error", res.Err)
+			return 0, false
+		}
+		return res.Val.(int64), true
+	}
+}
+
+func fetchAccountBalance(ctx context.Context, rpc types.RPCService, address string) (int64, error) {
+	var key xdr.LedgerKey
+	if err := key.SetAccount(xdr.MustAddress(address)); err != nil {
+		return 0, err
+	}
+	keyB64, err := xdr.MarshalBase64(key)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := rpc.GetLedgerEntriesXDR(ctx, []string{keyB64}, types.PUBLIC)
+	if err != nil {
+		return 0, err
+	}
+	raw, ok := entries[keyB64]
+	if !ok {
+		return 0, fmt.Errorf("account %s not found", address)
+	}
+	var data xdr.LedgerEntryData
+	if err := xdr.SafeUnmarshalBase64(raw, &data); err != nil {
+		return 0, fmt.Errorf("decoding account %s: %w", address, err)
+	}
+	if data.Account == nil {
+		return 0, fmt.Errorf("ledger entry for %s is not an account", address)
+	}
+	return int64(data.Account.Balance), nil
+}
 
 // excludeLockedLumens rescales stellar.expert's XLM FDV (price × ledger
 // supply) to exclude the locked lumens. A result below market cap means
 // upstream already excludes them; with no market cap that cannot be checked.
 // Either way the figure is dropped rather than risk reducing it twice.
-func excludeLockedLumens(fdv, marketCap *float64, rawSupply string) *float64 {
+func excludeLockedLumens(fdv, marketCap *float64, rawSupply string, lockedStroops int64) *float64 {
 	if fdv == nil || marketCap == nil {
 		return nil
 	}
 	supply, err := strconv.ParseFloat(rawSupply, 64)
-	if err != nil || math.IsNaN(supply) || math.IsInf(supply, 0) || supply <= lockedLumensStroops {
+	locked := float64(lockedStroops)
+	if err != nil || math.IsNaN(supply) || math.IsInf(supply, 0) || locked <= 0 || supply <= locked {
 		return nil
 	}
-	adjusted := *fdv * (supply - lockedLumensStroops) / supply
+	adjusted := *fdv * (supply - locked) / supply
 	if adjusted < *marketCap {
 		return nil
 	}

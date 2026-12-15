@@ -179,24 +179,30 @@ type priceHistoryService struct {
 	stellarExpert types.StellarExpertService
 	redis         JSONCache
 	prices        types.PricesService
+	rpc           types.RPCService
 	cfg           PriceHistoryServiceConfig
 	svcMetrics    *metrics.Service
 	pricesMetrics *metrics.Prices
 	// fetchGroup coalesces concurrent upstream fetches per cache key
 	// (series and asset-payload keys share the group; keys never collide).
 	fetchGroup singleflight.Group
+
+	lockedMu        sync.Mutex
+	lockedStroops   int64
+	lockedFetchedAt time.Time
 }
 
 // NewPriceHistoryService wires the history/stats orchestrator. redis may be
 // nil (every request then hits upstream); prices supplies the 30s-cached spot
-// the delta anchors on; pricesMetrics may be nil for tests.
+// the delta anchors on; rpc reads the locked-lumens balance for mainnet XLM's
+// FDV (nil omits that FDV); pricesMetrics may be nil for tests.
 //
 // The single return value satisfies both types.PriceHistoryService and
 // types.TokenStatsService: one implementation serves both endpoints because
 // they share the tokenstats:v1-cached asset payload — one upstream asset
 // call feeds the volume verdict and the stats rows. Callers assign it to
 // whichever of the two interfaces they need.
-func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSONCache, prices types.PricesService, cfg PriceHistoryServiceConfig, metricsService *metrics.Service, pricesMetrics *metrics.Prices) *priceHistoryService {
+func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSONCache, prices types.PricesService, rpc types.RPCService, cfg PriceHistoryServiceConfig, metricsService *metrics.Service, pricesMetrics *metrics.Prices) *priceHistoryService {
 	if cfg.FetchTimeout <= 0 {
 		cfg.FetchTimeout = defaultMissFetchTTL
 	}
@@ -207,6 +213,7 @@ func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSON
 		stellarExpert: stellarExpert,
 		redis:         redis,
 		prices:        prices,
+		rpc:           rpc,
 		cfg:           cfg,
 		svcMetrics:    metricsService,
 		pricesMetrics: pricesMetrics,

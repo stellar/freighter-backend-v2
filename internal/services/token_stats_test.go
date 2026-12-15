@@ -10,11 +10,13 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,7 +28,35 @@ import (
 )
 
 func newStatsService(expert types.StellarExpertService, cache JSONCache, cfg PriceHistoryServiceConfig) *priceHistoryService {
-	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, cfg, nil, nil)
+	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsDec10, nil), cfg, nil, nil)
+}
+
+// lockedStroopsDec10 is GALAXYVOID's balance on 2026-12-10.
+const lockedStroopsDec10 = 554421152500503170
+
+// lockedLumensRPC serves GALAXYVOID's account entry with the given balance,
+// counting calls when calls is non-nil.
+func lockedLumensRPC(balance int64, calls *atomic.Int32) *utils.MockRPCService {
+	return &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
+		if calls != nil {
+			calls.Add(1)
+		}
+		if network != types.PUBLIC || len(keys) != 1 {
+			return nil, fmt.Errorf("unexpected request: %v %s", keys, network)
+		}
+		var key xdr.LedgerKey
+		if err := xdr.SafeUnmarshalBase64(keys[0], &key); err != nil || key.Account == nil || key.Account.AccountId.Address() != lockedLumensAccount {
+			return nil, fmt.Errorf("unexpected key %q", keys[0])
+		}
+		data, err := xdr.MarshalBase64(xdr.LedgerEntryData{
+			Type:    xdr.LedgerEntryTypeAccount,
+			Account: &xdr.AccountEntry{AccountId: xdr.MustAddress(lockedLumensAccount), Balance: xdr.Int64(balance)},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{keys[0]: data}, nil
+	}}
 }
 
 func assetWithStats(price float64, supply string, decimals *int, funded *int64) *types.StellarExpertAsset {
@@ -122,7 +152,7 @@ func TestTokenStats_AuthoritativeNotFoundIsNegativelyCached(t *testing.T) {
 	cache := newFakeJSONCache()
 	reg := prometheus.NewRegistry()
 	pm := metrics.NewPrices(reg)
-	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, PriceHistoryServiceConfig{}, nil, pm)
+	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, nil, PriceHistoryServiceConfig{}, nil, pm)
 
 	token := "GHOST:" + testIssuer
 	upstreamID := "GHOST-" + testIssuer + "-2"
@@ -242,7 +272,7 @@ func TestTokenStats_SharesCachedAssetPayloadWithHistory(t *testing.T) {
 	expert.SetCandles("XLM", historyCandles(now, 24*time.Hour, 900, 0.15, 0.16))
 	cache := newFakeJSONCache()
 
-	svc := NewPriceHistoryService(expert, cache, spotPrices("0.16"), PriceHistoryServiceConfig{TokenStatsCacheTTL: 30 * time.Minute}, nil, nil)
+	svc := NewPriceHistoryService(expert, cache, spotPrices("0.16"), nil, PriceHistoryServiceConfig{TokenStatsCacheTTL: 30 * time.Minute}, nil, nil)
 
 	_, err := svc.GetPriceHistory(context.Background(), "XLM", types.PUBLIC, "1D")
 	require.NoError(t, err)
@@ -751,4 +781,84 @@ func TestTokenStats_NonNativeFDVBelowMarketCapIsKept(t *testing.T) {
 
 	require.NotNil(t, got.FullyDilutedValuation)
 	assert.Equal(t, 990.0, *got.FullyDilutedValuation)
+}
+
+func xlmStatsWithRPC(t *testing.T, rpc types.RPCService) *types.TokenStats {
+	t.Helper()
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, PriceHistoryServiceConfig{}, nil, nil)
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_MainnetXLMFDVUsesTheLiveLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStatsWithRPC(t, lockedLumensRPC(600000000000000000, nil))
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.InDelta(t, 5322117149.03, *got.FullyDilutedValuation, 0.01)
+}
+
+func TestTokenStats_MainnetXLMFDVOmittedWithoutTheLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	for name, rpc := range map[string]types.RPCService{
+		"no rpc":    nil,
+		"rpc error": &utils.MockRPCService{GetLedgerEntriesXDRFunc: func([]string, string) (map[string]string, error) { return nil, errors.New("boom") }},
+		"no entry":  &utils.MockRPCService{GetLedgerEntriesXDRFunc: func([]string, string) (map[string]string, error) { return map[string]string{}, nil }},
+		"malformed xdr": &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, _ string) (map[string]string, error) {
+			return map[string]string{keys[0]: "not-xdr"}, nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := xlmStatsWithRPC(t, rpc)
+			assert.Nil(t, got.FullyDilutedValuation)
+			require.NotNil(t, got.MarketCap)
+		})
+	}
+}
+
+func TestTokenStats_LockedBalanceIsCachedButFailuresAreNot(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	healthy := lockedLumensRPC(lockedStroopsDec10, &calls)
+	fail := true
+	rpc := &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
+		if fail {
+			calls.Add(1)
+			return nil, errors.New("boom")
+		}
+		return healthy.GetLedgerEntriesXDRFunc(keys, network)
+	}}
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, PriceHistoryServiceConfig{}, nil, nil)
+	get := func() *types.TokenStats {
+		got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+		require.NoError(t, err)
+		return got
+	}
+
+	assert.Nil(t, get().FullyDilutedValuation)
+	fail = false
+	require.NotNil(t, get().FullyDilutedValuation, "a failed read must not be cached")
+	require.NotNil(t, get().FullyDilutedValuation)
+	assert.Equal(t, int32(2), calls.Load(), "a successful read is served from cache")
+}
+
+func TestTokenStats_TestnetXLMDoesNotReadTheLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsDec10, &calls), PriceHistoryServiceConfig{}, nil, nil)
+	_, err := svc.GetTokenStats(context.Background(), "XLM", types.TESTNET)
+	require.NoError(t, err)
+	assert.Zero(t, calls.Load())
 }

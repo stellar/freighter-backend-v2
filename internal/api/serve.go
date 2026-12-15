@@ -146,7 +146,7 @@ func (s *ApiServer) initServices() error {
 	// One implementation serves both the history and stats endpoints: they
 	// share the tokenstats:v1-cached asset payload, and the history delta
 	// anchors on the prices service's 30s-cached spot.
-	historyAndStats := services.NewPriceHistoryService(stellarExpert, s.redis, s.pricesService, services.PriceHistoryServiceConfig{
+	historyAndStats := services.NewPriceHistoryService(stellarExpert, s.redis, s.pricesService, s.rpcService, services.PriceHistoryServiceConfig{
 		CacheTTLs: map[string]time.Duration{
 			"1H":  time.Duration(s.cfg.PriceHistoryConfig.CacheTTL1HSeconds) * time.Second,
 			"1D":  time.Duration(s.cfg.PriceHistoryConfig.CacheTTL1DSeconds) * time.Second,
