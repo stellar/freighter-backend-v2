@@ -159,9 +159,6 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 // supply figures and other trackers do not.
 const lockedLumensAccount = "GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZILUTO"
 
-// lockedLumens returns the account's current mainnet balance in stroops,
-// cached for TokenStatsCacheTTL. Anyone can still send XLM to it. A failed
-// read is not cached and reports !ok, which omits the FDV.
 // The read is optional to the response, so it gets a budget well inside the
 // request's, and a failure backs off rather than retrying on every request.
 const (
@@ -193,6 +190,7 @@ func (s *priceHistoryService) lockedLumens(ctx context.Context) (int64, bool) {
 		defer s.lockedMu.Unlock()
 		if err != nil {
 			s.lockedFailedAt = time.Now()
+			logger.Warn("token-stats: locked lumens balance unavailable", "error", err, "servingLastGood", !s.lockedFetchedAt.IsZero())
 			return nil, err
 		}
 		s.lockedStroops, s.lockedFetchedAt, s.lockedFailedAt = balance, time.Now(), time.Time{}
@@ -203,7 +201,6 @@ func (s *priceHistoryService) lockedLumens(ctx context.Context) (int64, bool) {
 		return last, hasLast
 	case res := <-ch:
 		if res.Err != nil {
-			logger.Warn("token-stats: locked lumens balance unavailable", "error", res.Err, "servingLastGood", hasLast)
 			return last, hasLast
 		}
 		return res.Val.(int64), true
