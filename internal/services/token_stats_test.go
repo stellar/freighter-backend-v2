@@ -739,3 +739,16 @@ func TestTokenStats_MainnetXLMFDVWithoutMarketCapIsOmitted(t *testing.T) {
 
 	assert.Nil(t, got.FullyDilutedValuation)
 }
+
+// Only the mainnet XLM adjustment second-guesses stellar.expert's FDV.
+func TestTokenStats_NonNativeFDVBelowMarketCapIsKept(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(1000)
+		a.FullyDilutedValuation = float64Ptr(990)
+	})
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 990.0, *got.FullyDilutedValuation)
+}
