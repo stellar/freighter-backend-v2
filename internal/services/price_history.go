@@ -62,7 +62,9 @@ const (
 	// this, every open of one would reach upstream uncacheably.
 	emptySeriesCacheTTL = 15 * time.Minute
 
-	defaultTokenStatsCacheTTL = time.Hour
+	// Market cap and FDV in this payload drift from the 30s spot until it
+	// refreshes; 5m keeps them no staler than the 1H chart's series.
+	DefaultTokenStatsCacheTTL = 5 * time.Minute
 
 	// allRangeFromFloor is 2015-09-01 — the `from` every ALL-range request
 	// starts at. It predates the network, and the API returns only buckets
@@ -210,7 +212,7 @@ func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSON
 		cfg.FetchTimeout = defaultMissFetchTTL
 	}
 	if cfg.TokenStatsCacheTTL <= 0 {
-		cfg.TokenStatsCacheTTL = defaultTokenStatsCacheTTL
+		cfg.TokenStatsCacheTTL = DefaultTokenStatsCacheTTL
 	}
 	return &priceHistoryService{
 		stellarExpert:    stellarExpert,
@@ -587,7 +589,7 @@ func assetToCachedMeta(a *types.StellarExpertAsset) cachedAssetMeta {
 	}
 }
 
-// getAssetMeta returns the (1h-cached, singleflight-coalesced) asset payload
+// getAssetMeta returns the (cached, singleflight-coalesced) asset payload
 // for one canonical id. Positive payloads cache at TokenStatsCacheTTL;
 // authoritative not-founds cache as a marker at the short
 // emptySeriesCacheTTL. Transient failures are never cached.

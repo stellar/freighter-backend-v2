@@ -364,7 +364,7 @@ func TestServeCmd_PriceHistoryFlagDefaults(t *testing.T) {
 		"price-history-cache-ttl-1m-seconds":  21600,
 		"price-history-cache-ttl-1y-seconds":  86400,
 		"price-history-cache-ttl-all-seconds": 604800,
-		"token-stats-cache-ttl-seconds":       3600,
+		"token-stats-cache-ttl-seconds":       300,
 	}
 	for flag, want := range intDefaults {
 		got, err := cmd.Flags().GetInt(flag)

@@ -151,7 +151,7 @@ func TestTokenStats_AuthoritativeNotFoundIsNegativelyCached(t *testing.T) {
 	cache := newFakeJSONCache()
 	reg := prometheus.NewRegistry()
 	pm := metrics.NewPrices(reg)
-	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, nil, PriceHistoryServiceConfig{}, nil, pm)
+	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, nil, PriceHistoryServiceConfig{TokenStatsCacheTTL: time.Hour}, nil, pm)
 
 	token := "GHOST:" + testIssuer
 	upstreamID := "GHOST-" + testIssuer + "-2"
@@ -453,8 +453,8 @@ func TestTokenStats_NotFoundMarkerCapsAtTheConfiguredStatsTTL(t *testing.T) {
 		want     time.Duration
 	}{
 		{"operator shortens below the flat 15m", 5 * time.Minute, 5 * time.Minute},
-		{"default 1h is capped to 15m", time.Hour, emptySeriesCacheTTL},
-		{"unset falls back to the cap", 0, emptySeriesCacheTTL},
+		{"1h is capped to 15m", time.Hour, emptySeriesCacheTTL},
+		{"unset uses the default stats TTL", 0, min(DefaultTokenStatsCacheTTL, emptySeriesCacheTTL)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
