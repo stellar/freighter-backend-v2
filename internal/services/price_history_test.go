@@ -55,7 +55,7 @@ func spotPrices(spot string) *utils.MockPricesService {
 }
 
 func newHistoryService(expert types.StellarExpertService, cache JSONCache, prices types.PricesService, cfg PriceHistoryServiceConfig, pm *metrics.Prices) types.PriceHistoryService {
-	return NewPriceHistoryService(expert, cache, prices, cfg, nil, pm)
+	return NewPriceHistoryService(expert, cache, prices, nil, cfg, nil, pm)
 }
 
 func TestPriceHistory_HappyPath1D(t *testing.T) {

@@ -79,7 +79,13 @@ type StellarExpertAsset struct {
 	// received. It is USD scaled by 1e7, whatever the token's decimals; it
 	// must never be compared against a USD threshold without the divisor
 	// conversion.
-	Volume7d *float64 `json:"volume7d"`
+	Volume7d              *float64 `json:"volume7d"`
+	DailyVolume           *float64 `json:"dailyVolume"`
+	WeeklyVolume          *float64 `json:"weeklyVolume"`
+	MarketCap             *float64 `json:"marketCap"`
+	FullyDilutedValuation *float64 `json:"fullyDilutedValuation"`
+	AllTimeHigh           *float64 `json:"allTimeHigh"`
+	AllTimeLow            *float64 `json:"allTimeLow"`
 	// Trustlines.Funded is the funded-trustline count ("Holders"); nil when
 	// upstream omits it.
 	Trustlines struct {
@@ -127,10 +133,16 @@ func (a *StellarExpertAsset) UnmarshalJSON(data []byte) error {
 	// Per-field envelope. Any JSON value parses into a RawMessage, so this
 	// decode fails only on input the strict decode above already rejected.
 	var raw struct {
-		Supply     json.RawMessage `json:"supply"`
-		Decimals   json.RawMessage `json:"decimals"`
-		Volume7d   json.RawMessage `json:"volume7d"`
-		Trustlines json.RawMessage `json:"trustlines"`
+		Supply                json.RawMessage `json:"supply"`
+		Decimals              json.RawMessage `json:"decimals"`
+		Volume7d              json.RawMessage `json:"volume7d"`
+		Trustlines            json.RawMessage `json:"trustlines"`
+		DailyVolume           json.RawMessage `json:"dailyVolume"`
+		WeeklyVolume          json.RawMessage `json:"weeklyVolume"`
+		MarketCap             json.RawMessage `json:"marketCap"`
+		FullyDilutedValuation json.RawMessage `json:"fullyDilutedValuation"`
+		AllTimeHigh           json.RawMessage `json:"allTimeHigh"`
+		AllTimeLow            json.RawMessage `json:"allTimeLow"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -143,6 +155,12 @@ func (a *StellarExpertAsset) UnmarshalJSON(data []byte) error {
 	decimalsUnderstood := decodeOptional(raw.Decimals, &a.Decimals)
 	decodeOptional(raw.Volume7d, &a.Volume7d)
 	decodeOptional(raw.Trustlines, &a.Trustlines)
+	decodeOptional(raw.DailyVolume, &a.DailyVolume)
+	decodeOptional(raw.WeeklyVolume, &a.WeeklyVolume)
+	decodeOptional(raw.MarketCap, &a.MarketCap)
+	decodeOptional(raw.FullyDilutedValuation, &a.FullyDilutedValuation)
+	decodeOptional(raw.AllTimeHigh, &a.AllTimeHigh)
+	decodeOptional(raw.AllTimeLow, &a.AllTimeLow)
 
 	// Decimals is the one field where "absent" and "present but UNDECODABLE"
 	// must not collapse together. Absent — an omitted key or an explicit
@@ -274,9 +292,8 @@ type PriceHistoryService interface {
 
 // TokenStats is the /token-stats payload minus the echoed token key. It
 // contains ONLY sourceable fields: anything absent from the upstream payload
-// (or unsourceable as designed — Market Cap, FDV, Max Supply, volume rows
-// pending unit confirmation) is omitted entirely, never emitted as null or
-// zero.
+// is omitted entirely, never emitted as null. Market cap, FDV and ATH/ATL are
+// never zero; volumes, supply and holders can be.
 type TokenStats struct {
 	// SupplyOnStellar is the raw upstream supply scaled by decimals
 	// (default 7 when absent) — the Stellar-scoped issued amount, which is
@@ -284,7 +301,23 @@ type TokenStats struct {
 	SupplyOnStellar *string `json:"supplyOnStellar,omitempty"`
 	// Holders is trustlines.funded.
 	Holders *int64 `json:"holders,omitempty"`
+
+	MarketCap             *float64 `json:"marketCap,omitempty"`
+	FullyDilutedValuation *float64 `json:"fullyDilutedValuation,omitempty"`
+	// MarketCapScope says what MarketCap and FullyDilutedValuation measure:
+	// MarketCapScopeGlobal or MarketCapScopeStellar. Set only when one of
+	// them is present.
+	MarketCapScope string   `json:"marketCapScope,omitempty"`
+	DailyVolume    *float64 `json:"dailyVolume,omitempty"`
+	WeeklyVolume   *float64 `json:"weeklyVolume,omitempty"`
+	AllTimeHigh    *float64 `json:"allTimeHigh,omitempty"`
+	AllTimeLow     *float64 `json:"allTimeLow,omitempty"`
 }
+
+const (
+	MarketCapScopeGlobal  = "global"
+	MarketCapScopeStellar = "stellar"
+)
 
 type TokenStatsService interface {
 	Service

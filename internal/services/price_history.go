@@ -62,7 +62,9 @@ const (
 	// this, every open of one would reach upstream uncacheably.
 	emptySeriesCacheTTL = 15 * time.Minute
 
-	defaultTokenStatsCacheTTL = time.Hour
+	// Market cap and FDV in this payload drift from the 30s spot until it
+	// refreshes; 5m keeps them no staler than the 1H chart's series.
+	DefaultTokenStatsCacheTTL = 5 * time.Minute
 
 	// allRangeFromFloor is 2015-09-01 — the `from` every ALL-range request
 	// starts at. It predates the network, and the API returns only buckets
@@ -179,37 +181,48 @@ type priceHistoryService struct {
 	stellarExpert types.StellarExpertService
 	redis         JSONCache
 	prices        types.PricesService
+	rpc           types.RPCService
 	cfg           PriceHistoryServiceConfig
 	svcMetrics    *metrics.Service
 	pricesMetrics *metrics.Prices
 	// fetchGroup coalesces concurrent upstream fetches per cache key
-	// (series and asset-payload keys share the group; keys never collide).
+	// (series and asset-payload keys, and "locked-lumens" for the RPC balance
+	// read, share the group; keys never collide).
 	fetchGroup singleflight.Group
+
+	lockedMu         sync.Mutex
+	lockedStroops    int64
+	lockedFetchedAt  time.Time
+	lockedFailedAt   time.Time
+	lockedRetryAfter time.Duration
 }
 
 // NewPriceHistoryService wires the history/stats orchestrator. redis may be
 // nil (every request then hits upstream); prices supplies the 30s-cached spot
-// the delta anchors on; pricesMetrics may be nil for tests.
+// the delta anchors on; rpc reads the locked-lumens balance for mainnet XLM's
+// FDV (nil omits that FDV); pricesMetrics may be nil for tests.
 //
 // The single return value satisfies both types.PriceHistoryService and
 // types.TokenStatsService: one implementation serves both endpoints because
 // they share the tokenstats:v1-cached asset payload — one upstream asset
 // call feeds the volume verdict and the stats rows. Callers assign it to
 // whichever of the two interfaces they need.
-func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSONCache, prices types.PricesService, cfg PriceHistoryServiceConfig, metricsService *metrics.Service, pricesMetrics *metrics.Prices) *priceHistoryService {
+func NewPriceHistoryService(stellarExpert types.StellarExpertService, redis JSONCache, prices types.PricesService, rpc types.RPCService, cfg PriceHistoryServiceConfig, metricsService *metrics.Service, pricesMetrics *metrics.Prices) *priceHistoryService {
 	if cfg.FetchTimeout <= 0 {
 		cfg.FetchTimeout = defaultMissFetchTTL
 	}
 	if cfg.TokenStatsCacheTTL <= 0 {
-		cfg.TokenStatsCacheTTL = defaultTokenStatsCacheTTL
+		cfg.TokenStatsCacheTTL = DefaultTokenStatsCacheTTL
 	}
 	return &priceHistoryService{
-		stellarExpert: stellarExpert,
-		redis:         redis,
-		prices:        prices,
-		cfg:           cfg,
-		svcMetrics:    metricsService,
-		pricesMetrics: pricesMetrics,
+		stellarExpert:    stellarExpert,
+		redis:            redis,
+		prices:           prices,
+		rpc:              rpc,
+		cfg:              cfg,
+		lockedRetryAfter: lockedLumensRetryAfter,
+		svcMetrics:       metricsService,
+		pricesMetrics:    pricesMetrics,
 	}
 }
 
@@ -517,7 +530,7 @@ func (s *priceHistoryService) cacheSeries(ctx context.Context, key string, value
 
 // cachedAssetMeta is the on-disk shape of one tokenstats:v1 entry — the
 // asset-payload subset its two readers actually consult: the volume verdict
-// (Volume7d) and the token-stats endpoint (Supply, Decimals, Funded).
+// and the token-stats endpoint.
 // Supply is kept as a string because real supplies exceed float64's
 // exact-integer range (and an empty json.Number does not marshal).
 //
@@ -530,8 +543,14 @@ type cachedAssetMeta struct {
 	// Pointer for the same reason StellarExpertAsset.Volume7d is one: a
 	// float64 here would turn "upstream never reported volume" back into a
 	// genuine zero on the way out of the cache, undoing the distinction.
-	Volume7d *float64 `json:"volume7d,omitempty"`
-	Funded   *int64   `json:"funded,omitempty"`
+	Volume7d              *float64 `json:"volume7d,omitempty"`
+	Funded                *int64   `json:"funded,omitempty"`
+	DailyVolume           *float64 `json:"dailyVolume,omitempty"`
+	WeeklyVolume          *float64 `json:"weeklyVolume,omitempty"`
+	MarketCap             *float64 `json:"marketCap,omitempty"`
+	FullyDilutedValuation *float64 `json:"fullyDilutedValuation,omitempty"`
+	AllTimeHigh           *float64 `json:"allTimeHigh,omitempty"`
+	AllTimeLow            *float64 `json:"allTimeLow,omitempty"`
 	// NotFound marks an authoritative "upstream does not know this asset".
 	// Caching it follows the emptySeriesCacheTTL reasoning: a 404 asset is
 	// the common case for unpriced SEP-41 tokens, and without this every
@@ -541,8 +560,14 @@ type cachedAssetMeta struct {
 
 func (m *cachedAssetMeta) toAsset() *types.StellarExpertAsset {
 	asset := &types.StellarExpertAsset{
-		Decimals: m.Decimals,
-		Volume7d: m.Volume7d,
+		Decimals:              m.Decimals,
+		Volume7d:              m.Volume7d,
+		DailyVolume:           m.DailyVolume,
+		WeeklyVolume:          m.WeeklyVolume,
+		MarketCap:             m.MarketCap,
+		FullyDilutedValuation: m.FullyDilutedValuation,
+		AllTimeHigh:           m.AllTimeHigh,
+		AllTimeLow:            m.AllTimeLow,
 	}
 	asset.Supply = json.Number(m.Supply)
 	asset.Trustlines.Funded = m.Funded
@@ -551,14 +576,20 @@ func (m *cachedAssetMeta) toAsset() *types.StellarExpertAsset {
 
 func assetToCachedMeta(a *types.StellarExpertAsset) cachedAssetMeta {
 	return cachedAssetMeta{
-		Supply:   a.Supply.String(),
-		Decimals: a.Decimals,
-		Volume7d: a.Volume7d,
-		Funded:   a.Trustlines.Funded,
+		Supply:                a.Supply.String(),
+		Decimals:              a.Decimals,
+		Volume7d:              a.Volume7d,
+		Funded:                a.Trustlines.Funded,
+		DailyVolume:           a.DailyVolume,
+		WeeklyVolume:          a.WeeklyVolume,
+		MarketCap:             a.MarketCap,
+		FullyDilutedValuation: a.FullyDilutedValuation,
+		AllTimeHigh:           a.AllTimeHigh,
+		AllTimeLow:            a.AllTimeLow,
 	}
 }
 
-// getAssetMeta returns the (1h-cached, singleflight-coalesced) asset payload
+// getAssetMeta returns the (cached, singleflight-coalesced) asset payload
 // for one canonical id. Positive payloads cache at TokenStatsCacheTTL;
 // authoritative not-founds cache as a marker at the short
 // emptySeriesCacheTTL. Transient failures are never cached.

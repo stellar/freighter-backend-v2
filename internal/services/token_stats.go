@@ -4,12 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stellar/go-stellar-sdk/network"
+	"github.com/stellar/go-stellar-sdk/strkey"
+	"github.com/stellar/go-stellar-sdk/xdr"
 
 	"github.com/stellar/freighter-backend-v2/internal/logger"
 	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
+	"github.com/stellar/freighter-backend-v2/internal/utils/assetid"
 )
 
 // defaultSupplyDecimals is the scale applied when the asset payload omits
@@ -26,7 +33,8 @@ const maxSupplyDecimals = 30
 
 // GetTokenStats returns the sourceable stats rows for one canonical token
 // id, read off the same cached asset payload the history service fetches.
-// Absent/unsourceable fields are omitted entirely (D4) — no nulls, no zeros.
+// Absent/unsourceable fields are omitted entirely (D4): no nulls, and market
+// cap, FDV and ATH/ATL are never zero.
 // An unknown asset yields an empty stats block, not an error.
 func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, network string) (_ *types.TokenStats, err error) {
 	start := time.Now()
@@ -113,7 +121,168 @@ func (s *priceHistoryService) GetTokenStats(ctx context.Context, canonical, netw
 		holders := *meta.Trustlines.Funded
 		stats.Holders = &holders
 	}
+
+	stats.MarketCap = positiveFinite(meta.MarketCap)
+	stats.FullyDilutedValuation = positiveFinite(meta.FullyDilutedValuation)
+	isNative := canonical == assetid.NativeCanonical || canonical == nativeContractIDs[network]
+	if isNative && network == types.PUBLIC && stats.FullyDilutedValuation != nil {
+		if stats.MarketCap == nil {
+			// The adjustment's double-reduction check needs a market cap.
+			stats.FullyDilutedValuation = nil
+		} else if locked, ok := s.lockedLumens(ctx); ok {
+			stats.FullyDilutedValuation = excludeLockedLumens(stats.FullyDilutedValuation, stats.MarketCap, meta.Supply.String(), locked)
+		} else {
+			stats.FullyDilutedValuation = nil
+		}
+	}
+	// Equal figures would render as two identical rows, which reads as a bug.
+	if stats.MarketCap != nil && stats.FullyDilutedValuation != nil && *stats.FullyDilutedValuation == *stats.MarketCap {
+		stats.FullyDilutedValuation = nil
+	}
+	// Zero volume is a real answer for an illiquid token; zero elsewhere is not.
+	stats.DailyVolume = nonNegativeFinite(meta.DailyVolume)
+	stats.WeeklyVolume = nonNegativeFinite(meta.WeeklyVolume)
+	stats.AllTimeHigh = positiveFinite(meta.AllTimeHigh)
+	stats.AllTimeLow = positiveFinite(meta.AllTimeLow)
+
+	if stats.MarketCap != nil || stats.FullyDilutedValuation != nil {
+		stats.MarketCapScope = types.MarketCapScopeStellar
+		if isNative {
+			stats.MarketCapScope = types.MarketCapScopeGlobal
+		}
+	}
 	return stats, nil
+}
+
+// lockedLumensAccount received SDF's 2019 burn. Its only signer has weight 0,
+// so its lumens can never move. stellar.expert counts them in XLM's FDV; SDF's
+// supply figures and other trackers do not.
+const lockedLumensAccount = "GALAXYVOIDAOPZTDLHILAJQKCVVFMD4IKLXLSZV5YHO7VY74IWZILUTO"
+
+// The read is optional to the response, so it gets a budget well inside the
+// request's, and a failure backs off rather than retrying on every request.
+const (
+	lockedLumensFetchTimeout = 2 * time.Second
+	lockedLumensRetryAfter   = time.Minute
+)
+
+// lockedLumens returns the account's mainnet balance in stroops, cached for
+// TokenStatsCacheTTL. Anyone can still send XLM to it. When a refresh fails,
+// the last good balance is served; with none, !ok omits the FDV.
+func (s *priceHistoryService) lockedLumens(ctx context.Context) (int64, bool) {
+	if s.rpc == nil {
+		return 0, false
+	}
+	s.lockedMu.Lock()
+	last, hasLast := s.lockedStroops, !s.lockedFetchedAt.IsZero()
+	fresh := hasLast && time.Since(s.lockedFetchedAt) < s.cfg.TokenStatsCacheTTL
+	backingOff := !s.lockedFailedAt.IsZero() && time.Since(s.lockedFailedAt) < s.lockedRetryAfter
+	s.lockedMu.Unlock()
+	if fresh || backingOff {
+		return last, hasLast
+	}
+
+	ch := s.fetchGroup.DoChan("locked-lumens", func() (any, error) {
+		fctx, cancel := context.WithTimeout(context.Background(), lockedLumensFetchTimeout)
+		defer cancel()
+		balance, err := fetchAccountBalance(fctx, s.rpc, lockedLumensAccount)
+		s.lockedMu.Lock()
+		defer s.lockedMu.Unlock()
+		if err != nil {
+			s.lockedFailedAt = time.Now()
+			logger.Warn("token-stats: locked lumens balance unavailable", "error", err, "servingLastGood", !s.lockedFetchedAt.IsZero())
+			return nil, err
+		}
+		s.lockedStroops, s.lockedFetchedAt, s.lockedFailedAt = balance, time.Now(), time.Time{}
+		return balance, nil
+	})
+	select {
+	case <-ctx.Done():
+		return last, hasLast
+	case res := <-ch:
+		if res.Err != nil {
+			return last, hasLast
+		}
+		return res.Val.(int64), true
+	}
+}
+
+func fetchAccountBalance(ctx context.Context, rpc types.RPCService, address string) (int64, error) {
+	var key xdr.LedgerKey
+	if err := key.SetAccount(xdr.MustAddress(address)); err != nil {
+		return 0, err
+	}
+	keyB64, err := xdr.MarshalBase64(key)
+	if err != nil {
+		return 0, err
+	}
+	entries, err := rpc.GetLedgerEntriesXDR(ctx, []string{keyB64}, types.PUBLIC)
+	if err != nil {
+		return 0, err
+	}
+	raw, ok := entries[keyB64]
+	if !ok {
+		return 0, fmt.Errorf("account %s not found", address)
+	}
+	var data xdr.LedgerEntryData
+	if err := xdr.SafeUnmarshalBase64(raw, &data); err != nil {
+		return 0, fmt.Errorf("decoding account %s: %w", address, err)
+	}
+	if data.Account == nil {
+		return 0, fmt.Errorf("ledger entry for %s is not an account", address)
+	}
+	return int64(data.Account.Balance), nil
+}
+
+// excludeLockedLumens rescales stellar.expert's XLM FDV (price × ledger
+// supply) to exclude the locked lumens. A result below market cap means
+// upstream already excludes them; with no market cap that cannot be checked.
+// Either way the figure is dropped rather than risk reducing it twice.
+func excludeLockedLumens(fdv, marketCap *float64, rawSupply string, lockedStroops int64) *float64 {
+	if fdv == nil || marketCap == nil {
+		return nil
+	}
+	supply, err := strconv.ParseFloat(rawSupply, 64)
+	locked := float64(lockedStroops)
+	if err != nil || math.IsNaN(supply) || math.IsInf(supply, 0) || locked <= 0 || supply <= locked {
+		return nil
+	}
+	adjusted := *fdv * (supply - locked) / supply
+	if adjusted < *marketCap {
+		return nil
+	}
+	return &adjusted
+}
+
+// nativeContractIDs holds XLM's SAC contract id per network; stellar.expert
+// resolves it to XLM's own payload.
+var nativeContractIDs = map[string]string{
+	types.PUBLIC:  mustNativeContractID(network.PublicNetworkPassphrase),
+	types.TESTNET: mustNativeContractID(network.TestNetworkPassphrase),
+}
+
+func mustNativeContractID(passphrase string) string {
+	id, err := xdr.MustNewNativeAsset().ContractID(passphrase)
+	if err != nil {
+		panic(err)
+	}
+	return strkey.MustEncode(strkey.VersionByteContract, id[:])
+}
+
+func positiveFinite(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v <= 0 {
+		return nil
+	}
+	out := *v
+	return &out
+}
+
+func nonNegativeFinite(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 {
+		return nil
+	}
+	out := *v
+	return &out
 }
 
 // scaleSupplyByDecimals converts the raw integer supply string into its

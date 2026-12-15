@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stellar/go-stellar-sdk/xdr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -21,10 +24,38 @@ import (
 	"github.com/stellar/freighter-backend-v2/internal/metrics"
 	"github.com/stellar/freighter-backend-v2/internal/types"
 	"github.com/stellar/freighter-backend-v2/internal/utils"
+	"github.com/stellar/freighter-backend-v2/internal/utils/assetid"
 )
 
 func newStatsService(expert types.StellarExpertService, cache JSONCache, cfg PriceHistoryServiceConfig) *priceHistoryService {
-	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, cfg, nil, nil)
+	return NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsFixture, nil), cfg, nil, nil)
+}
+
+const lockedStroopsFixture = 554421152500503170
+
+// lockedLumensRPC serves GALAXYVOID's account entry with the given balance,
+// counting calls when calls is non-nil.
+func lockedLumensRPC(balance int64, calls *atomic.Int32) *utils.MockRPCService {
+	return &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
+		if calls != nil {
+			calls.Add(1)
+		}
+		if network != types.PUBLIC || len(keys) != 1 {
+			return nil, fmt.Errorf("unexpected request: %v %s", keys, network)
+		}
+		var key xdr.LedgerKey
+		if err := xdr.SafeUnmarshalBase64(keys[0], &key); err != nil || key.Account == nil || key.Account.AccountId.Address() != lockedLumensAccount {
+			return nil, fmt.Errorf("unexpected key %q", keys[0])
+		}
+		data, err := xdr.MarshalBase64(xdr.LedgerEntryData{
+			Type:    xdr.LedgerEntryTypeAccount,
+			Account: &xdr.AccountEntry{AccountId: xdr.MustAddress(lockedLumensAccount), Balance: xdr.Int64(balance)},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{keys[0]: data}, nil
+	}}
 }
 
 func assetWithStats(price float64, supply string, decimals *int, funded *int64) *types.StellarExpertAsset {
@@ -120,7 +151,7 @@ func TestTokenStats_AuthoritativeNotFoundIsNegativelyCached(t *testing.T) {
 	cache := newFakeJSONCache()
 	reg := prometheus.NewRegistry()
 	pm := metrics.NewPrices(reg)
-	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, PriceHistoryServiceConfig{}, nil, pm)
+	svc := NewPriceHistoryService(expert, cache, &utils.MockPricesService{}, nil, PriceHistoryServiceConfig{TokenStatsCacheTTL: time.Hour}, nil, pm)
 
 	token := "GHOST:" + testIssuer
 	upstreamID := "GHOST-" + testIssuer + "-2"
@@ -240,7 +271,7 @@ func TestTokenStats_SharesCachedAssetPayloadWithHistory(t *testing.T) {
 	expert.SetCandles("XLM", historyCandles(now, 24*time.Hour, 900, 0.15, 0.16))
 	cache := newFakeJSONCache()
 
-	svc := NewPriceHistoryService(expert, cache, spotPrices("0.16"), PriceHistoryServiceConfig{TokenStatsCacheTTL: 30 * time.Minute}, nil, nil)
+	svc := NewPriceHistoryService(expert, cache, spotPrices("0.16"), nil, PriceHistoryServiceConfig{TokenStatsCacheTTL: 30 * time.Minute}, nil, nil)
 
 	_, err := svc.GetPriceHistory(context.Background(), "XLM", types.PUBLIC, "1D")
 	require.NoError(t, err)
@@ -422,8 +453,8 @@ func TestTokenStats_NotFoundMarkerCapsAtTheConfiguredStatsTTL(t *testing.T) {
 		want     time.Duration
 	}{
 		{"operator shortens below the flat 15m", 5 * time.Minute, 5 * time.Minute},
-		{"default 1h is capped to 15m", time.Hour, emptySeriesCacheTTL},
-		{"unset falls back to the cap", 0, emptySeriesCacheTTL},
+		{"1h is capped to 15m", time.Hour, emptySeriesCacheTTL},
+		{"unset uses the default stats TTL", 0, min(DefaultTokenStatsCacheTTL, emptySeriesCacheTTL)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -439,4 +470,449 @@ func TestTokenStats_NotFoundMarkerCapsAtTheConfiguredStatsTTL(t *testing.T) {
 				"the not-found marker must cap at the configured stats TTL, never exceed it")
 		})
 	}
+}
+
+func TestCachedAssetMeta_RoundTripsExpandedStats(t *testing.T) {
+	asset := &types.StellarExpertAsset{
+		DailyVolume:           float64Ptr(45173.09),
+		WeeklyVolume:          float64Ptr(6927272.62),
+		MarketCap:             float64Ptr(5189304046),
+		FullyDilutedValuation: float64Ptr(11503600000),
+		AllTimeHigh:           float64Ptr(0.2564546),
+		AllTimeLow:            float64Ptr(0.115036),
+	}
+	data, err := json.Marshal(assetToCachedMeta(asset))
+	require.NoError(t, err)
+	var meta cachedAssetMeta
+	require.NoError(t, json.Unmarshal(data, &meta))
+	got := meta.toAsset()
+
+	assert.Equal(t, asset.DailyVolume, got.DailyVolume)
+	assert.Equal(t, asset.WeeklyVolume, got.WeeklyVolume)
+	assert.Equal(t, asset.MarketCap, got.MarketCap)
+	assert.Equal(t, asset.FullyDilutedValuation, got.FullyDilutedValuation)
+	assert.Equal(t, asset.AllTimeHigh, got.AllTimeHigh)
+	assert.Equal(t, asset.AllTimeLow, got.AllTimeLow)
+
+	empty, err := json.Marshal(assetToCachedMeta(&types.StellarExpertAsset{}))
+	require.NoError(t, err)
+	for _, k := range []string{"dailyVolume", "weeklyVolume", "marketCap", "fullyDilutedValuation", "allTimeHigh", "allTimeLow"} {
+		assert.NotContains(t, string(empty), k)
+	}
+}
+
+func usdcStats(t *testing.T, mutate func(*types.StellarExpertAsset)) *types.TokenStats {
+	t.Helper()
+	asset := &types.StellarExpertAsset{Price: 1}
+	mutate(asset)
+	expert := newFakeStellarExpert()
+	expert.Set("USDC-"+testIssuer+"-1", asset)
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), "USDC:"+testIssuer, types.PUBLIC)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_XLMMarketFiguresAreGlobal(t *testing.T) {
+	t.Parallel()
+
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", &types.StellarExpertAsset{
+		Price:                 0.16,
+		Supply:                json.Number("1054439020873472865"),
+		MarketCap:             float64Ptr(5189304046),
+		FullyDilutedValuation: float64Ptr(11503600000),
+		DailyVolume:           float64Ptr(45173.09),
+		WeeklyVolume:          float64Ptr(6927272.62),
+		AllTimeHigh:           float64Ptr(0.2564546),
+		AllTimeLow:            float64Ptr(0.115036),
+	})
+
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 5189304046.0, *got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.InDelta(t, 5455038590.90, *got.FullyDilutedValuation, 0.01)
+	require.NotNil(t, got.DailyVolume)
+	assert.Equal(t, 45173.09, *got.DailyVolume)
+	require.NotNil(t, got.WeeklyVolume)
+	assert.Equal(t, 6927272.62, *got.WeeklyVolume)
+	require.NotNil(t, got.AllTimeHigh)
+	assert.Equal(t, 0.2564546, *got.AllTimeHigh)
+	require.NotNil(t, got.AllTimeLow)
+	assert.Equal(t, 0.115036, *got.AllTimeLow)
+	assert.Equal(t, types.MarketCapScopeGlobal, got.MarketCapScope)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+// The handler normalises "native" to NativeCanonical before the service runs
+// (handler tests mock the service, so the scope is pinned here).
+func TestTokenStats_NativeRequestIsGlobal(t *testing.T) {
+	t.Parallel()
+
+	canonical, err := assetid.Normalize("native")
+	require.NoError(t, err)
+	require.Equal(t, "XLM", canonical)
+
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", &types.StellarExpertAsset{Price: 0.16, MarketCap: float64Ptr(1)})
+	svc := newStatsService(expert, nil, PriceHistoryServiceConfig{})
+	got, err := svc.GetTokenStats(context.Background(), assetid.NativeCanonical, types.PUBLIC)
+	require.NoError(t, err)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_NonNativeEqualFDVIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(332414995)
+		a.FullyDilutedValuation = float64Ptr(332414995)
+	})
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 332414995.0, *got.MarketCap)
+	assert.Nil(t, got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+func TestTokenStats_NonNativeDifferingFDVIsKept(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(100)
+		a.FullyDilutedValuation = float64Ptr(200)
+	})
+
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 100.0, *got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 200.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+func TestTokenStats_UnusableExpandedValuesAreOmitted(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		set    func(*types.StellarExpertAsset, *float64)
+		get    func(*types.TokenStats) *float64
+		values []float64
+	}{
+		{"marketCap", func(a *types.StellarExpertAsset, v *float64) { a.MarketCap = v }, func(s *types.TokenStats) *float64 { return s.MarketCap }, []float64{-1, math.NaN(), math.Inf(1), 0}},
+		{"fdv", func(a *types.StellarExpertAsset, v *float64) { a.FullyDilutedValuation = v }, func(s *types.TokenStats) *float64 { return s.FullyDilutedValuation }, []float64{0}},
+		{"ath", func(a *types.StellarExpertAsset, v *float64) { a.AllTimeHigh = v }, func(s *types.TokenStats) *float64 { return s.AllTimeHigh }, []float64{0}},
+		{"atl", func(a *types.StellarExpertAsset, v *float64) { a.AllTimeLow = v }, func(s *types.TokenStats) *float64 { return s.AllTimeLow }, []float64{-0.5}},
+		{"dailyVolume", func(a *types.StellarExpertAsset, v *float64) { a.DailyVolume = v }, func(s *types.TokenStats) *float64 { return s.DailyVolume }, []float64{-1}},
+		{"weeklyVolume", func(a *types.StellarExpertAsset, v *float64) { a.WeeklyVolume = v }, func(s *types.TokenStats) *float64 { return s.WeeklyVolume }, []float64{math.Inf(1)}},
+	}
+	for _, tc := range cases {
+		for _, v := range tc.values {
+			t.Run(fmt.Sprintf("%s=%v", tc.name, v), func(t *testing.T) {
+				t.Parallel()
+				got := usdcStats(t, func(a *types.StellarExpertAsset) { tc.set(a, float64Ptr(v)) })
+				assert.Nil(t, tc.get(got))
+				assert.Empty(t, got.MarketCapScope)
+			})
+		}
+	}
+
+	t.Run("dailyVolume=0 is kept", func(t *testing.T) {
+		t.Parallel()
+		got := usdcStats(t, func(a *types.StellarExpertAsset) { a.DailyVolume = float64Ptr(0) })
+		require.NotNil(t, got.DailyVolume)
+		assert.Equal(t, 0.0, *got.DailyVolume)
+	})
+}
+
+func TestTokenStats_ScopeOnlyWithMarketFigures(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) { a.DailyVolume = float64Ptr(10) })
+
+	raw, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"dailyVolume":10`)
+	assert.NotContains(t, string(raw), "marketCapScope")
+}
+
+func TestTokenStats_FDVAloneStillScoped(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(-1)
+		a.FullyDilutedValuation = float64Ptr(50)
+	})
+
+	assert.Nil(t, got.MarketCap)
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 50.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "stellar", got.MarketCapScope)
+}
+
+// stellar.expert's mainnet XLM response on 2026-12-10.
+func mainnetXLM(mutate func(*types.StellarExpertAsset)) *types.StellarExpertAsset {
+	a := &types.StellarExpertAsset{
+		Price:                 0.117114,
+		Supply:                json.Number("1054439020873472865"),
+		MarketCap:             float64Ptr(4167376285),
+		FullyDilutedValuation: float64Ptr(12348957149),
+	}
+	if mutate != nil {
+		mutate(a)
+	}
+	return a
+}
+
+func xlmStats(t *testing.T, network string, asset *types.StellarExpertAsset) *types.TokenStats {
+	t.Helper()
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", asset)
+	got, err := newStatsService(expert, nil, PriceHistoryServiceConfig{}).GetTokenStats(context.Background(), "XLM", network)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_MainnetXLMFDVExcludesLockedLumens(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(nil))
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	// price × SDF's total supply of 50,001,786,837.2969695 XLM = 5,855,909,263.66
+	assert.InDelta(t, 5855909263.64, *got.FullyDilutedValuation, 0.01)
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, 4167376285.0, *got.MarketCap)
+}
+
+func TestTokenStats_TestnetXLMFDVUnchanged(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.TESTNET, &types.StellarExpertAsset{
+		Price:                 0.117443,
+		Supply:                json.Number("1000000000000000000"),
+		MarketCap:             float64Ptr(5408042464),
+		FullyDilutedValuation: float64Ptr(11744300000),
+	})
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 11744300000.0, *got.FullyDilutedValuation)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_MainnetXLMFDVAlreadyExcludingLockedIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) {
+		a.FullyDilutedValuation = float64Ptr(5855909263)
+	}))
+
+	assert.Nil(t, got.FullyDilutedValuation)
+	require.NotNil(t, got.MarketCap)
+	assert.Equal(t, "global", got.MarketCapScope)
+}
+
+func TestTokenStats_MainnetXLMFDVWithoutUsableSupplyIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	for name, supply := range map[string]string{
+		"absent":       "",
+		"not a number": "abc",
+		"at locked":    "554421152500503170",
+		"below locked": "1000",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) {
+				a.Supply = json.Number(supply)
+			}))
+			assert.Nil(t, got.FullyDilutedValuation)
+			require.NotNil(t, got.MarketCap)
+		})
+	}
+}
+
+// stellar.expert serves XLM's own payload for XLM's contract id.
+func TestTokenStats_XLMContractIDIsNative(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		network, contract string
+		wantFDV           float64
+	}{
+		{types.PUBLIC, "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA", 5855909263.64},
+		{types.TESTNET, "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", 12348957149},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			t.Parallel()
+			expert := newFakeStellarExpert()
+			expert.Set(tc.contract, mainnetXLM(nil))
+			got, err := newStatsService(expert, nil, PriceHistoryServiceConfig{}).GetTokenStats(context.Background(), tc.contract, tc.network)
+			require.NoError(t, err)
+
+			assert.Equal(t, "global", got.MarketCapScope)
+			require.NotNil(t, got.FullyDilutedValuation)
+			assert.InDelta(t, tc.wantFDV, *got.FullyDilutedValuation, 0.01)
+		})
+	}
+}
+
+func TestTokenStats_MainnetXLMFDVWithoutMarketCapIsOmitted(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStats(t, types.PUBLIC, mainnetXLM(func(a *types.StellarExpertAsset) { a.MarketCap = nil }))
+
+	assert.Nil(t, got.FullyDilutedValuation)
+}
+
+// Only the mainnet XLM adjustment second-guesses stellar.expert's FDV.
+func TestTokenStats_NonNativeFDVBelowMarketCapIsKept(t *testing.T) {
+	t.Parallel()
+
+	got := usdcStats(t, func(a *types.StellarExpertAsset) {
+		a.MarketCap = float64Ptr(1000)
+		a.FullyDilutedValuation = float64Ptr(990)
+	})
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.Equal(t, 990.0, *got.FullyDilutedValuation)
+}
+
+func xlmStatsWithRPC(t *testing.T, rpc types.RPCService) *types.TokenStats {
+	t.Helper()
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, PriceHistoryServiceConfig{}, nil, nil)
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTokenStats_MainnetXLMFDVUsesTheLiveLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	got := xlmStatsWithRPC(t, lockedLumensRPC(600000000000000000, nil))
+
+	require.NotNil(t, got.FullyDilutedValuation)
+	assert.InDelta(t, 5322117149.03, *got.FullyDilutedValuation, 0.01)
+}
+
+func TestTokenStats_MainnetXLMFDVOmittedWithoutTheLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	for name, rpc := range map[string]types.RPCService{
+		"no rpc":    nil,
+		"rpc error": &utils.MockRPCService{GetLedgerEntriesXDRFunc: func([]string, string) (map[string]string, error) { return nil, errors.New("boom") }},
+		"no entry":  &utils.MockRPCService{GetLedgerEntriesXDRFunc: func([]string, string) (map[string]string, error) { return map[string]string{}, nil }},
+		"malformed xdr": &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, _ string) (map[string]string, error) {
+			return map[string]string{keys[0]: "not-xdr"}, nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := xlmStatsWithRPC(t, rpc)
+			assert.Nil(t, got.FullyDilutedValuation)
+			require.NotNil(t, got.MarketCap)
+		})
+	}
+}
+
+// switchableRPC fails while *fail is set, and otherwise serves the fixture
+// balance. Every call is counted.
+func switchableRPC(fail *atomic.Bool, calls *atomic.Int32) *utils.MockRPCService {
+	healthy := lockedLumensRPC(lockedStroopsFixture, nil)
+	return &utils.MockRPCService{GetLedgerEntriesXDRFunc: func(keys []string, network string) (map[string]string, error) {
+		calls.Add(1)
+		if fail.Load() {
+			return nil, errors.New("boom")
+		}
+		return healthy.GetLedgerEntriesXDRFunc(keys, network)
+	}}
+}
+
+func xlmStatsService(rpc types.RPCService, cfg PriceHistoryServiceConfig) *priceHistoryService {
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	return NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, rpc, cfg, nil, nil)
+}
+
+func mainnetFDV(t *testing.T, svc *priceHistoryService) *float64 {
+	t.Helper()
+	got, err := svc.GetTokenStats(context.Background(), "XLM", types.PUBLIC)
+	require.NoError(t, err)
+	return got.FullyDilutedValuation
+}
+
+func TestTokenStats_LockedBalanceIsCached(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{})
+
+	require.NotNil(t, mainnetFDV(t, svc))
+	require.NotNil(t, mainnetFDV(t, svc))
+	assert.Equal(t, int32(1), calls.Load())
+}
+
+func TestTokenStats_LockedBalanceFailureBacksOff(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	fail.Store(true)
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{})
+
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Equal(t, int32(1), calls.Load(), "a failure is not retried inside the back-off window")
+
+	svc.lockedRetryAfter = 0
+	fail.Store(false)
+	assert.NotNil(t, mainnetFDV(t, svc), "the read is retried once the back-off passes")
+}
+
+func TestTokenStats_LockedBalanceFallsBackToTheLastGoodRead(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	svc := xlmStatsService(switchableRPC(&fail, &calls), PriceHistoryServiceConfig{TokenStatsCacheTTL: time.Nanosecond})
+
+	first := mainnetFDV(t, svc)
+	require.NotNil(t, first)
+	fail.Store(true)
+	second := mainnetFDV(t, svc)
+	require.NotNil(t, second, "an expired balance is still served when the refresh fails")
+	assert.Equal(t, *first, *second)
+	assert.Equal(t, int32(2), calls.Load())
+}
+
+func TestTokenStats_MainnetXLMWithoutMarketCapSkipsTheLockedRead(t *testing.T) {
+	t.Parallel()
+
+	var fail atomic.Bool
+	var calls atomic.Int32
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(func(a *types.StellarExpertAsset) { a.MarketCap = nil }))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, switchableRPC(&fail, &calls), PriceHistoryServiceConfig{}, nil, nil)
+
+	assert.Nil(t, mainnetFDV(t, svc))
+	assert.Zero(t, calls.Load())
+}
+
+func TestTokenStats_TestnetXLMDoesNotReadTheLockedBalance(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+	expert := newFakeStellarExpert()
+	expert.Set("XLM", mainnetXLM(nil))
+	svc := NewPriceHistoryService(expert, nil, &utils.MockPricesService{}, lockedLumensRPC(lockedStroopsFixture, &calls), PriceHistoryServiceConfig{}, nil, nil)
+	_, err := svc.GetTokenStats(context.Background(), "XLM", types.TESTNET)
+	require.NoError(t, err)
+	assert.Zero(t, calls.Load())
 }
