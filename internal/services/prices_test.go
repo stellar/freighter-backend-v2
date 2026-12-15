@@ -67,6 +67,9 @@ type fakeStellarExpert struct {
 	beforeCandles   func()
 	concurrentInUse atomic.Int64
 	maxConcurrent   atomic.Int64
+	// assetStarts counts GetAsset calls when they start, before any delay, so
+	// tests can count the upstream fetches that a request started.
+	assetStarts atomic.Int64
 	// listAssets answers ListAssets; the asset-search tests set it. Unset,
 	// a ListAssets call fails the request: the prices and history services
 	// never list assets.
@@ -90,6 +93,7 @@ func newFakeStellarExpert() *fakeStellarExpert {
 func (f *fakeStellarExpert) Name() string { return "fake-expert" }
 
 func (f *fakeStellarExpert) GetAsset(ctx context.Context, network, assetID string) (*types.StellarExpertAsset, error) {
+	f.assetStarts.Add(1)
 	in := f.concurrentInUse.Add(1)
 	for {
 		cur := f.maxConcurrent.Load()
@@ -548,6 +552,55 @@ func TestPrices_ConcurrencyCapHonored(t *testing.T) {
 	// ceiling is 2× MaxConcurrent.
 	assert.LessOrEqual(t, stellarExpert.maxConcurrent.Load(), int64(8),
 		"expected at most 8 concurrent upstream calls (2× workers), observed %d", stellarExpert.maxConcurrent.Load())
+}
+
+// A cancelled request must not start more upstream fetches than MaxConcurrent.
+// errgroup.Go waits only for a free slot, and each worker returns at once after
+// a cancel, so without a context check the loop starts every remaining token,
+// each on its own detached context.
+func TestPrices_CancelStopsStartingNewFetches(t *testing.T) {
+	t.Parallel()
+
+	const workers = 2
+	const delay = 100 * time.Millisecond
+	stellarExpert := newFakeStellarExpert()
+	stellarExpert.delay = delay
+	tokens := make([]string, 20)
+	for i := range tokens {
+		code := []byte{'C', 'N', 'C', byte('A' + i)}
+		stellarExpert.Set(string(code)+"-"+testIssuer+"-1", &types.StellarExpertAsset{Price: 1.0})
+		tokens[i] = string(code) + ":" + testIssuer
+	}
+
+	svc := NewPricesService(stellarExpert, nil, PricesServiceConfig{
+		MaxConcurrent:    workers,
+		MissFetchTimeout: 10 * time.Second,
+	}, nil, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.GetPrices(ctx, tokens, types.PUBLIC)
+		done <- err
+	}()
+
+	// Cancel while the first batch is in flight.
+	require.Eventually(t, func() bool { return stellarExpert.assetStarts.Load() >= workers },
+		time.Second, time.Millisecond, "first batch did not start")
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("GetPrices did not return after cancel")
+	}
+
+	// The first batch keeps running on its detached context. No fetch for the
+	// other tokens may start, also after the first batch ends.
+	assert.Never(t, func() bool { return stellarExpert.assetStarts.Load() > workers },
+		3*delay, 5*time.Millisecond,
+		"a cancelled request started more than MaxConcurrent upstream fetches")
 }
 
 func TestPrices_CoalescesConcurrentFetches(t *testing.T) {
