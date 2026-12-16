@@ -64,9 +64,15 @@ type fakeStellarExpert struct {
 	honorFrom bool
 	// beforeCandles, when set, runs at the top of GetAssetCandles. Tests use
 	// it as an ordering probe to observe what else is in flight.
-	beforeCandles   func()
+	beforeCandles func()
+	// beforeAsset, when set, runs at the top of GetAsset, after assetStarts
+	// counts the call. Tests use it to hold upstream fetches open.
+	beforeAsset     func()
 	concurrentInUse atomic.Int64
 	maxConcurrent   atomic.Int64
+	// assetStarts counts GetAsset calls when they start, before any delay, so
+	// tests can count the upstream fetches that a request started.
+	assetStarts atomic.Int64
 	// listAssets answers ListAssets; the asset-search tests set it. Unset,
 	// a ListAssets call fails the request: the prices and history services
 	// never list assets.
@@ -90,6 +96,10 @@ func newFakeStellarExpert() *fakeStellarExpert {
 func (f *fakeStellarExpert) Name() string { return "fake-expert" }
 
 func (f *fakeStellarExpert) GetAsset(ctx context.Context, network, assetID string) (*types.StellarExpertAsset, error) {
+	f.assetStarts.Add(1)
+	if f.beforeAsset != nil {
+		f.beforeAsset()
+	}
 	in := f.concurrentInUse.Add(1)
 	for {
 		cur := f.maxConcurrent.Load()
@@ -548,6 +558,61 @@ func TestPrices_ConcurrencyCapHonored(t *testing.T) {
 	// ceiling is 2× MaxConcurrent.
 	assert.LessOrEqual(t, stellarExpert.maxConcurrent.Load(), int64(8),
 		"expected at most 8 concurrent upstream calls (2× workers), observed %d", stellarExpert.maxConcurrent.Load())
+}
+
+// A cancelled request must not start more upstream fetches than MaxConcurrent.
+// errgroup.Go waits only for a free slot, and each worker returns at once after
+// a cancel, so without a context check the loop starts every remaining token,
+// each on its own detached context.
+func TestPrices_CancelStopsStartingNewFetches(t *testing.T) {
+	t.Parallel()
+
+	const workers = 2
+	// Hold each upstream fetch open until the test releases it. Then the first
+	// batch keeps its slots until after the cancel, and no later batch can
+	// start early.
+	release := make(chan struct{})
+	stellarExpert := newFakeStellarExpert()
+	stellarExpert.beforeAsset = func() { <-release }
+	tokens := make([]string, 20)
+	for i := range tokens {
+		code := []byte{'C', 'N', 'C', byte('A' + i)}
+		stellarExpert.Set(string(code)+"-"+testIssuer+"-1", &types.StellarExpertAsset{Price: 1.0})
+		tokens[i] = string(code) + ":" + testIssuer
+	}
+
+	svc := NewPricesService(stellarExpert, nil, PricesServiceConfig{
+		MaxConcurrent:    workers,
+		MissFetchTimeout: 10 * time.Second,
+	}, nil, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.GetPrices(ctx, tokens, types.PUBLIC)
+		done <- err
+	}()
+
+	// Cancel while the first batch is in flight.
+	require.Eventually(t, func() bool { return stellarExpert.assetStarts.Load() >= workers },
+		time.Second, time.Millisecond, "first batch did not start")
+	require.Equal(t, int64(workers), stellarExpert.assetStarts.Load(),
+		"more than MaxConcurrent fetches started before the cancel")
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("GetPrices did not return after cancel")
+	}
+
+	// Let the first batch finish on its detached context. No fetch for the
+	// other tokens may start, also after the first batch ends.
+	close(release)
+	assert.Never(t, func() bool { return stellarExpert.assetStarts.Load() > workers },
+		300*time.Millisecond, 5*time.Millisecond,
+		"a cancelled request started more than MaxConcurrent upstream fetches")
 }
 
 func TestPrices_CoalescesConcurrentFetches(t *testing.T) {

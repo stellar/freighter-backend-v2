@@ -335,6 +335,14 @@ func (p *pricesService) resolveMisses(ctx context.Context, network, cacheNet str
 	g.SetLimit(p.cfg.MaxConcurrent)
 
 	for _, canonical := range misses {
+		// Stop when the request is done (the caller left or the miss budget ran
+		// out). g.Go waits only for a free slot; it does not check the context.
+		// After a cancel each worker returns at once and frees its slot, so
+		// without this check the loop would start every remaining fetch and
+		// MaxConcurrent would not apply.
+		if gctx.Err() != nil {
+			break
+		}
 		g.Go(func() error {
 			entry, resolved := p.fetchAndCache(gctx, network, cacheNet, canonical)
 			if resolved {
@@ -365,6 +373,12 @@ type fetchOutcome struct {
 // shared fetch runs under its own budget so one caller's cancellation can't
 // poison other in-flight waiters.
 func (p *pricesService) fetchAndCache(ctx context.Context, network, cacheNet, canonical string) (*types.PriceEntry, bool) {
+	// The shared fetch below is detached from ctx. Do not start one for a
+	// request that is already done: nothing would stop it. A fetch that
+	// another request already started is not affected.
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	ch := p.fetchGroup.DoChan(cacheKey(cacheNet, canonical), func() (any, error) {
 		fctx, cancel := context.WithTimeout(context.Background(), p.cfg.MissFetchTimeout)
 		defer cancel()
