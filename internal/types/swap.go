@@ -22,6 +22,9 @@ type SwapHop struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Pool  string `json:"pool,omitempty"`
+	// Icon is the venue's icon URL from the venue icons file; unset when it has none.
+	// Set on LI.FI hops only: clients draw their own Stellar logo for the DEX.
+	Icon string `json:"icon,omitempty"`
 	// ToAmount is LI.FI's quote-time estimate of this hop's output, in To's
 	// display units (not base units). Set on every hop of a route or on none.
 	ToAmount string `json:"toAmount,omitempty"`

@@ -16,15 +16,20 @@ func TestSwapMetrics(t *testing.T) {
 	RecordSwapSource(m, "lifi", "quote", "no_route")
 	RecordSwapUnknownHop(m, "Phoenix")
 	RecordSwapUnknownHop(m, "SomethingNew")
+	RecordSwapPassthroughHop(m, "Comet")
+	RecordSwapPassthroughHop(m, "SomethingNew")
 	RecordSwapWinner(m, "classic", "classic", 54.2)
 
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.SourceRequests.WithLabelValues("lifi", "quote", "no_route")))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("Phoenix")))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.UnknownHops.WithLabelValues("other")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("Comet")))
+	assert.Equal(t, 1.0, testutil.ToFloat64(m.PassthroughHops.WithLabelValues("other")))
 	assert.Equal(t, 1.0, testutil.ToFloat64(m.Winners.WithLabelValues("classic", "classic")))
 
 	// nil-safe
 	RecordSwapSource(nil, "lifi", "quote", "ok")
 	RecordSwapUnknownHop(nil, "Aqua")
+	RecordSwapPassthroughHop(nil, "Aqua")
 	RecordSwapWinner(nil, "classic", "classic", 1)
 }

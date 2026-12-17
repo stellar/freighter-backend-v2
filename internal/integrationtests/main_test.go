@@ -28,6 +28,9 @@ func TestIntegrationTests(t *testing.T) {
 			freighterContainer: containers.FreighterContainer,
 		})
 	})
+	t.Run("VenueIconsTestSuite", func(t *testing.T) {
+		suite.Run(t, &VenueIconsTestSuite{containers: containers})
+	})
 	t.Run("HealthTestSuite", func(t *testing.T) {
 		suite.Run(t, &HealthTestSuite{
 			freighterContainer: containers.FreighterContainer,

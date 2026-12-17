@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -549,6 +551,7 @@ func TestServeCmd_SwapDefaults(t *testing.T) {
 	assert.False(t, cfg.SwapConfig.LifiEnabled)
 	assert.Equal(t, 4, cfg.SwapConfig.SourceTimeoutSeconds)
 	assert.Equal(t, "", cfg.SwapConfig.LifiAPIKey)
+	assert.Equal(t, "/app/config/venue_icons.json", cfg.SwapConfig.VenueIconsPath)
 	assert.Equal(t, "https://horizon-futurenet.stellar.org", cfg.HorizonConfig.HorizonFuturenetURL)
 }
 
@@ -561,6 +564,7 @@ func TestServeCmd_SwapEnvOverrides(t *testing.T) {
 	t.Setenv("SWAP_SDEX_ORDERBOOK_PUBNET_URL", "http://ob-pubnet")
 	t.Setenv("SWAP_SDEX_ORDERBOOK_TESTNET_URL", "http://ob-testnet")
 	t.Setenv("SWAP_SDEX_ORDERBOOK_FUTURENET_URL", "http://ob-futurenet")
+	t.Setenv("SWAP_VENUE_ICONS_PATH", "/etc/icons.json")
 
 	cfg := executeServeWithArgs(t)
 	assert.True(t, cfg.SwapConfig.LifiEnabled)
@@ -569,6 +573,34 @@ func TestServeCmd_SwapEnvOverrides(t *testing.T) {
 	assert.Equal(t, "http://ob-pubnet", cfg.SwapConfig.SdexOrderbookPubnetURL)
 	assert.Equal(t, "http://ob-testnet", cfg.SwapConfig.SdexOrderbookTestnetURL)
 	assert.Equal(t, "http://ob-futurenet", cfg.SwapConfig.SdexOrderbookFuturenetURL)
+	assert.Equal(t, "/etc/icons.json", cfg.SwapConfig.VenueIconsPath)
+}
+
+func TestServeCmd_VenueIconsFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.json")
+	require.NoError(t, os.WriteFile(bad, []byte(`{"Aquarius": "aquarius.png"}`), 0o600))
+	lifi := []string{"--db-enabled=false", "--swap-lifi-enabled", "--swap-lifi-api-key", "k", "--swap-venue-icons-path"}
+	_, err := execServe(t, append(lifi, bad)...)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--swap-venue-icons-path: venue icons "+bad)
+
+	good := filepath.Join(dir, "good.json")
+	require.NoError(t, os.WriteFile(good, []byte(`{"Aquarius": "https://icons.example/aquarius.png"}`), 0o600))
+	_, err = execServe(t, append(lifi, good)...)
+	require.NoError(t, err)
+
+	// Absent is how an environment without the ConfigMap key runs.
+	_, err = execServe(t, append(lifi, filepath.Join(dir, "missing.json"))...)
+	require.NoError(t, err)
+	_, err = execServe(t, append(lifi, "")...)
+	require.NoError(t, err)
+
+	// Only LI.FI reads the file, so it cannot keep an environment without
+	// LI.FI from starting.
+	_, err = execServe(t, "--db-enabled=false", "--swap-venue-icons-path", bad)
+	require.NoError(t, err)
 }
 
 func TestServeCmd_LifiRequiresAPIKey(t *testing.T) {

@@ -144,6 +144,7 @@ type SwapConfig struct {
 	LifiEnabled          bool
 	SourceTimeoutSeconds int
 	LifiAPIKey           string
+	VenueIconsPath       string
 
 	SdexOrderbookPubnetURL    string
 	SdexOrderbookTestnetURL   string
