@@ -61,9 +61,8 @@ type PoolPosition struct {
 }
 
 // BlendPositionDetail is the Blend-specific detail for one pool. Reserve
-// rows with no current balance on either side are filtered out (upstream
-// emits fully-exited rows to carry realized-earnings history; the display
-// list only shows live positions).
+// rows with no current balance on either side are filtered out: the display
+// list only shows live positions.
 type BlendPositionDetail struct {
 	// Supply has one row per asset the account deposits (plain supply and
 	// supply-as-collateral combined; the split is preserved per row).
@@ -92,10 +91,13 @@ type BlendSupplyRow struct {
 	// 0 = no active stream, null = stream active but unpriceable).
 	APY          *float64 `json:"apy"`
 	EmissionsAPR *float64 `json:"emissions_apr"`
-	// InterestEarned is lifetime interest in raw token units (pure
-	// interest: token-denominated upstream, so asset price movement never
-	// contaminates it). InterestEarnedUSD converts it at today's price;
-	// null when the price or decimals are unavailable.
+	// InterestEarned is the interest held in what the account still supplies,
+	// in raw token units: the current value of TotalTokens minus what the
+	// account put into those tokens. A withdrawal takes its share of the
+	// interest with it and a full withdrawal resets it to 0, so it is not a
+	// lifetime total. It is token-denominated upstream, so asset price
+	// movement never contaminates it. InterestEarnedUSD converts it at
+	// today's price; null when the price or decimals are unavailable.
 	InterestEarned    string   `json:"interest_earned"`
 	InterestEarnedUSD *float64 `json:"interest_earned_usd"`
 	// ClaimableBLND is uncollected BLND emissions in raw units;
