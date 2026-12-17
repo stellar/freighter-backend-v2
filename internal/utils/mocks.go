@@ -131,6 +131,18 @@ type MockWalletBackendService struct {
 	GetAccountTransactionsError error
 	// GetAccountTransactionsFunc overrides Result/Error when set.
 	GetAccountTransactionsFunc func(ctx context.Context, address, network string, params types.AccountHistoryParams) (*types.PaginatedResponse[*types.AccountTransaction], error)
+
+	// PreviewTransactionResult/Error are returned by PreviewTransaction
+	// unless PreviewTransactionFunc is set.
+	PreviewTransactionResult *types.TransactionPreview
+	PreviewTransactionError  error
+	PreviewTransactionFunc   func(ctx context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error)
+
+	// PreviewAuthEntryResult/Error are returned by PreviewAuthEntry unless
+	// PreviewAuthEntryFunc is set.
+	PreviewAuthEntryResult *types.TransactionPreview
+	PreviewAuthEntryError  error
+	PreviewAuthEntryFunc   func(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.TransactionPreview, error)
 }
 
 func (m *MockWalletBackendService) Name() string {
@@ -162,6 +174,28 @@ func (m *MockWalletBackendService) GetAccountTransactions(ctx context.Context, a
 		return nil, m.GetAccountTransactionsError
 	}
 	return m.GetAccountTransactionsResult, nil
+}
+
+// PreviewTransaction returns a stubbed simulation result.
+func (m *MockWalletBackendService) PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (*types.TransactionPreview, error) {
+	if m.PreviewTransactionFunc != nil {
+		return m.PreviewTransactionFunc(ctx, transactionXDR, accountAddress, network)
+	}
+	if m.PreviewTransactionError != nil {
+		return nil, m.PreviewTransactionError
+	}
+	return m.PreviewTransactionResult, nil
+}
+
+// PreviewAuthEntry returns a stubbed simulation result.
+func (m *MockWalletBackendService) PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (*types.TransactionPreview, error) {
+	if m.PreviewAuthEntryFunc != nil {
+		return m.PreviewAuthEntryFunc(ctx, authEntryXDR, accountAddress, network)
+	}
+	if m.PreviewAuthEntryError != nil {
+		return nil, m.PreviewAuthEntryError
+	}
+	return m.PreviewAuthEntryResult, nil
 }
 
 type MockPricesService struct {

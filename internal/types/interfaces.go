@@ -54,6 +54,15 @@ type WalletBackendService interface {
 	GetHealth(ctx context.Context, network string) (GetHealthResponse, error)
 	GetBalancesByAccountAddresses(ctx context.Context, addresses []string, network string) (interface{}, error)
 	GetAccountTransactions(ctx context.Context, address, network string, params AccountHistoryParams) (*PaginatedResponse[*AccountTransaction], error)
+	// PreviewTransaction previews the state changes an unsubmitted transaction
+	// would produce on accountAddress, and compares the calls its auth allows
+	// for the account with the simulation. A transaction that cannot be
+	// previewed is returned as a *SimulationRejectedError.
+	PreviewTransaction(ctx context.Context, transactionXDR, accountAddress, network string) (*TransactionPreview, error)
+	// PreviewAuthEntry previews what the call an auth entry allows
+	// would change on accountAddress. An entry that cannot be previewed is
+	// returned as a *SimulationRejectedError.
+	PreviewAuthEntry(ctx context.Context, authEntryXDR, accountAddress, network string) (*TransactionPreview, error)
 }
 
 // StellarExpertAsset is the subset of the Stellar Expert /asset/{id} response
