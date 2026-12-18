@@ -69,8 +69,7 @@ func reserveFixture() []wbtypes.BlendReservePosition {
 			PriceUsd:            f64(100000),
 		},
 		{
-			// Fully-exited row: upstream emits it for earnings history; it
-			// must not appear in either display list.
+			// Fully-exited row: it must not appear in either display list.
 			AssetContractID:     "CBWETHWETHWETHWETHWETHWETHWETHWETHWETHWETHWETHWETHWETH1",
 			TokenSymbol:         str("wETH"),
 			TokenDecimals:       i32(7),

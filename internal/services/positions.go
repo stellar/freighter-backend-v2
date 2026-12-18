@@ -134,9 +134,8 @@ func mapBackstop(backstop []wbtypes.BlendBackstopPosition) []types.BlendBackstop
 }
 
 // mapBlendDetail turns reserve positions into display rows. Reserves with no
-// balance on a side produce no row for that side; upstream deliberately
-// emits fully-exited (all-zero) reserve rows to carry earnings history, and
-// those are filtered here.
+// balance on a side produce no row for that side, so fully exited
+// (all-zero) reserve rows are filtered here.
 func mapBlendDetail(reserves []wbtypes.BlendReservePosition) *types.BlendPositionDetail {
 	detail := &types.BlendPositionDetail{
 		Supply: []types.BlendSupplyRow{},
